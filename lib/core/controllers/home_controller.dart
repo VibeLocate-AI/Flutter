@@ -13,6 +13,7 @@ class HomeController extends GetxController {
   AiSearchResponseModel? aiSearchResponse;
   String? errorMessage;
   String? aiSearchError;
+  bool aiSearchOffline = false;
   bool isLoading = false;
   bool isAiSearching = false;
   int? selectedTypeId;
@@ -20,8 +21,6 @@ class HomeController extends GetxController {
   bool _initialized = false;
   Future<void>? _loadingFuture;
   int _searchGeneration = 0;
-  List<PropertyModel>? _allPropertiesForSearch;
-  Future<List<PropertyModel>>? _allPropertiesFuture;
 
   /// Restores the last normalized Home payload without waiting for the network.
   /// The UI calls this before the refresh request so cached cards are visible
@@ -170,194 +169,50 @@ class HomeController extends GetxController {
       if (generation != _searchGeneration) return;
       aiSearchResponse = null;
       aiSearchError = null;
+      aiSearchOffline = false;
       isAiSearching = false;
       return;
     }
 
-    // Search the full properties collection, not only the handful of cards
-    // rendered on Home. Cache the collection so subsequent searches are fast.
     isAiSearching = true;
     aiSearchError = null;
-    aiSearchResponse = _localFallback(q);
+    aiSearchOffline = false;
+    aiSearchResponse = null;
     try {
-      if (_allPropertiesForSearch == null) {
-        _allPropertiesFuture ??= PropertiesDependencies.loadProperties();
-        try {
-          _allPropertiesForSearch = await _allPropertiesFuture!
-              .timeout(const Duration(seconds: 18));
-        } catch (_) {
-          _allPropertiesFuture = null;
-        }
-      }
-      aiSearchResponse = _localFallback(q);
-
-      // AI is an optional refinement; local results remain usable if it fails.
+      // Search results and match scores must come from the API. Do not display
+      // cached/local substring matches as if they were AI-ranked results.
       final response = await HomeDependencies.aiContextualSearch(q)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 60));
       if (generation != _searchGeneration) return;
-
-      // Keep semantic AI results, but never let an empty/partial AI payload
-      // make a valid local search look broken. Merge unique local matches in
-      // when the backend returns no properties.
-      final local = _localFallback(q);
-      if (response.properties.isEmpty && local.properties.isNotEmpty) {
-        aiSearchResponse = local;
-      } else if (response.properties.isNotEmpty && local.properties.isNotEmpty) {
-        final seen = response.properties.map((item) => item.property.id).toSet();
-        final merged = <AiSearchPropertyModel>[...response.properties];
-        for (final item in local.properties) {
-          if (seen.add(item.property.id)) merged.add(item);
-        }
-        aiSearchResponse = AiSearchResponseModel(
-          success: response.success || merged.isNotEmpty,
-          query: response.query.isEmpty ? q : response.query,
-          searchMode: response.searchMode,
-          understood: response.understood,
-          exactMatches: response.exactMatches,
-          totalResults: merged.length,
-          properties: merged,
-        );
-      } else {
-        aiSearchResponse = response;
+      aiSearchResponse = response;
+      if (response.properties.isEmpty) {
+        aiSearchError = null; // A real empty result is rendered as no results.
       }
+    } on NetworkException catch (error) {
+      if (generation != _searchGeneration) return;
+      aiSearchResponse = null;
+      aiSearchOffline = true;
+      aiSearchError = error.message;
+    } on ApiException catch (error) {
+      if (generation != _searchGeneration) return;
+      aiSearchResponse = null;
+      aiSearchError = error.message;
     } catch (_) {
       if (generation != _searchGeneration) return;
-      aiSearchResponse = _localFallback(q);
-      aiSearchError = null;
+      aiSearchResponse = null;
+      aiSearchError = 'Search service is unavailable right now. Please try again.';
     } finally {
-      if (generation == _searchGeneration) {
-        isAiSearching = false;
-      }
+      if (generation == _searchGeneration) isAiSearching = false;
     }
-  }
-
-  List<String> _expandSearchTerms(String query) {
-    const aliases = <String, List<String>>{
-      'شقة': ['شقة', 'apartment', 'flat'],
-      'شقق': ['شقق', 'apartment', 'apartments', 'flat'],
-      'فيلا': ['فيلا', 'villa'],
-      'فلل': ['فلل', 'villa', 'villas'],
-      'بنتهاوس': ['بنتهاوس', 'penthouse'],
-      'تاون هاوس': ['تاون هاوس', 'townhouse', 'town house'],
-      'بيت': ['بيت', 'house', 'home'],
-      'مكتب': ['مكتب', 'office'],
-      'أرض': ['أرض', 'land', 'plot'],
-      'مطعم': ['مطعم', 'restaurant'],
-      'فندق': ['فندق', 'hotel'],
-      'للبيع': ['للبيع', 'sale', 'for sale', 'buy'],
-      'بيع': ['بيع', 'sale', 'for sale', 'buy'],
-      'للايجار': ['للايجار', 'إيجار', 'rent', 'rental', 'for rent'],
-      'للإيجار': ['للإيجار', 'إيجار', 'rent', 'rental', 'for rent'],
-      'ايجار': ['ايجار', 'إيجار', 'rent', 'rental', 'for rent'],
-    };
-    const stopWords = <String>{
-      'بدي', 'اريد', 'أريد', 'بدّي', 'في', 'من', 'الى', 'إلى',
-      'the', 'a', 'an', 'i', 'want', 'with', 'in', 'for', 'to',
-    };
-
-    final raw = query
-        .toLowerCase()
-        .replaceAll(RegExp(r'[,،.!؟?]'), ' ')
-        .split(RegExp(r'\s+'))
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty && !stopWords.contains(e))
-        .toList();
-
-    final terms = <String>[];
-    for (final token in raw) {
-      final expanded = aliases[token];
-      if (expanded != null) {
-        terms.addAll(expanded);
-      } else {
-        terms.add(token);
-      }
-    }
-
-    return terms.map((e) => e.toLowerCase()).toSet().toList(growable: false);
   }
 
   void clearSearch() {
     ++_searchGeneration;
     aiSearchResponse = null;
     aiSearchError = null;
+    aiSearchOffline = false;
     isAiSearching = false;
     selectedTypeId = null;
   }
 
-  AiSearchResponseModel _localFallback(String query) {
-    final source = <PropertyModel>[
-      ...(home?.featuredProperties ?? const <PropertyModel>[]),
-      ...(home?.recommendedProperties ?? const <PropertyModel>[]),
-      ...(home?.properties ?? const <PropertyModel>[]),
-      ...(_allPropertiesForSearch ?? const <PropertyModel>[]),
-    ];
-
-    final seen = <int>{};
-    final tokens = _expandSearchTerms(query);
-    if (tokens.isEmpty) {
-      return AiSearchResponseModel(
-        success: true,
-        query: query,
-        searchMode: 'local_fallback',
-        understood: const AiSearchUnderstandingModel(),
-        exactMatches: 0,
-        totalResults: 0,
-        properties: const [],
-      );
-    }
-    final matches = <AiSearchPropertyModel>[];
-
-    for (final property in source) {
-      if (!seen.add(property.id)) continue;
-
-      final haystack = [
-        property.displayTitle,
-        property.displayDescription,
-        property.title,
-        property.description,
-        property.slug,
-        property.location?.addressLine1 ?? '',
-        property.location?.neighborhoodName ?? '',
-        property.location?.neighborhoodEn ?? '',
-        property.location?.neighborhoodAr ?? '',
-        property.propertyCondition ?? '',
-        property.listingType,
-        property.actionType ?? '',
-      ].join(' ').toLowerCase();
-
-      final matched = tokens
-          .where((term) => haystack.contains(term))
-          .toSet()
-          .toList();
-      if (matched.isEmpty) continue;
-
-      final score = ((matched.length / tokens.length) * 100)
-          .round()
-          .clamp(1, 100);
-
-      matches.add(
-        AiSearchPropertyModel(
-          property: property,
-          matchScore: score,
-          matched: matched,
-          missing: const [],
-          isExactMatch: matched.length == tokens.length,
-        ),
-      );
-    }
-
-    matches.sort(
-      (a, b) => b.matchScore.compareTo(a.matchScore),
-    );
-
-    return AiSearchResponseModel(
-      success: true,
-      query: query,
-      searchMode: 'local_fallback',
-      understood: const AiSearchUnderstandingModel(),
-      exactMatches: matches.where((e) => e.isExactMatch).length,
-      totalResults: matches.length,
-      properties: matches,
-    );
-  }
 }

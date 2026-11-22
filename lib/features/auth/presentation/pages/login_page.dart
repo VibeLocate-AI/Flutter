@@ -43,73 +43,40 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _handleUnverifiedEmail() async {
-    final localization =
-    AppLocalization.of(context);
-
-    final email =
-    _emailController.text.trim();
+    final localization = AppLocalization.of(context);
+    final email = _emailController.text.trim().toLowerCase();
+    String? resendError;
 
     try {
-      await AuthDependencies.resendVerification(
-        email: email,
-      );
-
-      if (!mounted) {
-        return;
-      }
-
-      Navigator.pushNamed(
-        context,
-        AppRouter.verification,
-        arguments: VerificationPageArgs(
-          email: email,
-          purpose:
-          VerificationPurpose.emailVerification,
-        ),
-      );
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            localization.translate(
-              'verification_code_resent',
-            ),
-          ),
-        ),
-      );
-    } on ApiException catch (e) {
-      if (!mounted) {
-        return;
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.message),
-        ),
-      );
-    } catch (e, stackTrace) {
-      debugPrint(
-        'RESEND OTP ERROR: $e',
-      );
-
-      debugPrint(
-        'RESEND OTP STACK TRACE: $stackTrace',
-      );
-
-      if (!mounted) {
-        return;
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Resend OTP Error: $e',
-          ),
-          duration:
-          const Duration(seconds: 6),
-        ),
-      );
+      await AuthDependencies.resendVerification(email: email);
+    } on ApiException catch (error) {
+      resendError = error.message;
+      debugPrint('LOGIN RESEND OTP FAILED: ${error.message}');
+    } catch (error) {
+      resendError = error.toString();
+      debugPrint('LOGIN RESEND OTP FAILED: $error');
     }
+
+    if (!mounted) return;
+    Navigator.pushNamed(
+      context,
+      AppRouter.verification,
+      arguments: VerificationPageArgs(
+        email: email,
+        purpose: VerificationPurpose.emailVerification,
+      ),
+    );
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          resendError == null
+              ? localization.translate('verification_code_resent')
+              : 'Could not confirm OTP delivery: $resendError. You can retry from the verification screen.',
+        ),
+      ),
+    );
   }
 
   Future<void> _routeAfterLogin() async {
@@ -146,13 +113,13 @@ class _LoginPageState extends State<LoginPage> {
         _emailController.text.trim(),
         password:
         _passwordController.text,
-        rememberMe: true,
+        rememberMe: _rememberMe,
         deviceUuid: deviceUuid,
         deviceType: deviceType,
       );
 
       final refreshToken = await TokenStorage.getRefreshToken();
-      if (refreshToken != null && refreshToken.isNotEmpty) {
+      if (_rememberMe && refreshToken != null && refreshToken.isNotEmpty) {
         await AuthDependencies.rememberMe(
           remember: true,
           refreshToken: refreshToken,
@@ -177,7 +144,9 @@ class _LoginPageState extends State<LoginPage> {
           message.contains('email is not verified') ||
           message.contains('email not verified') ||
           message.contains('email verification required') ||
-          message.contains('not verified');
+          message.contains('not verified') ||
+          message.contains('verification is required') ||
+          message.contains('verify email first');
 
       if (isEmailNotVerified) {
         await _handleUnverifiedEmail();
@@ -194,9 +163,6 @@ class _LoginPageState extends State<LoginPage> {
         'EMAIL LOGIN ERROR: $e',
       );
 
-      debugPrint(
-        'EMAIL LOGIN STACK TRACE: $stackTrace',
-      );
 
       if (!mounted) {
         return;
@@ -205,7 +171,7 @@ class _LoginPageState extends State<LoginPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Login Error: $e',
+            'تعذّر تسجيل الدخول. يرجى المحاولة مرة أخرى. / Login failed. Please try again.',
           ),
           duration:
           const Duration(seconds: 6),
@@ -277,9 +243,6 @@ class _LoginPageState extends State<LoginPage> {
         'GOOGLE LOGIN ERROR: $e',
       );
 
-      debugPrint(
-        'GOOGLE LOGIN STACK TRACE: $stackTrace',
-      );
 
       if (!mounted) {
         return;
@@ -288,7 +251,7 @@ class _LoginPageState extends State<LoginPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Google Login Error: $e',
+            'تعذّر تسجيل الدخول بواسطة Google. حاول مرة أخرى. / Google login failed. Please try again.',
           ),
           duration:
           const Duration(seconds: 8),

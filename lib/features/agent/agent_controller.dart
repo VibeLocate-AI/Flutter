@@ -1,7 +1,7 @@
 import 'package:get/get.dart';
 
 import 'data/datasources/agent_remote_data_source.dart';
-import '../../core/storage/agent_cache_storage.dart';
+import '../../core/storage/token_storage.dart';
 import 'data/models/agent_property.dart';
 
 class AgentController extends GetxController {
@@ -19,97 +19,45 @@ class AgentController extends GetxController {
   final error = RxnString();
   final hasLoaded = false.obs;
 
+  String? _accountKey;
+
   Future<void> load() async {
     if (isLoading.value) return;
-
-    error.value = null;
-
-    // Cache-first: restore the last successful Agent payload before touching
-    // the network. The API remains the source of truth and refreshes it below.
-    if (!hasLoaded.value &&
-        pending.isEmpty &&
-        approved.isEmpty &&
-        rejected.isEmpty &&
-        pois.isEmpty) {
-      try {
-        final cached = await AgentCacheStorage.read();
-        if (cached != null) {
-          pending.assignAll(_parseCachedProperties(cached['pending']));
-          approved.assignAll(_parseCachedProperties(cached['approved']));
-          rejected.assignAll(_parseCachedProperties(cached['rejected']));
-          pois.assignAll(cached['pois'] ?? const <Map<String, dynamic>>[]);
-          hasLoaded.value = true;
-        }
-      } catch (_) {}
+    final accountKey = (await TokenStorage.getEmail() ?? '').trim().toLowerCase();
+    if (_accountKey != accountKey) {
+      // Never show a previous agent's cached records after switching accounts.
+      _accountKey = accountKey;
+      pending.clear();
+      approved.clear();
+      rejected.clear();
+      pois.clear();
+      hasLoaded.value = false;
     }
-
-    isLoading.value =
-        pending.isEmpty && approved.isEmpty && rejected.isEmpty && pois.isEmpty;
-
+    isLoading.value = true;
+    error.value = null;
     try {
-      final results = await Future.wait<dynamic>([
-        _safeProperties('pending'),
-        _safeProperties('approved'),
-        _safeProperties('rejected'),
-        _safePois(),
+      final response = await Future.wait<dynamic>([
+        dataSource.getProperties('pending'),
+        dataSource.getProperties('approved'),
+        dataSource.getProperties('rejected'),
+        dataSource.getPois(),
       ]);
-
-      final freshPending = results[0] as List<AgentProperty>?;
-      final freshApproved = results[1] as List<AgentProperty>?;
-      final freshRejected = results[2] as List<AgentProperty>?;
-      final freshPois = results[3] as List<Map<String, dynamic>>?;
-
-      if (freshPending != null) pending.assignAll(freshPending);
-      if (freshApproved != null) approved.assignAll(freshApproved);
-      if (freshRejected != null) rejected.assignAll(freshRejected);
-      if (freshPois != null) pois.assignAll(freshPois);
+      // Every displayed row and badge count comes from the Laravel API.
+      pending.assignAll(response[0] as List<AgentProperty>);
+      approved.assignAll(response[1] as List<AgentProperty>);
+      rejected.assignAll(response[2] as List<AgentProperty>);
+      pois.assignAll(response[3] as List<Map<String, dynamic>>);
       hasLoaded.value = true;
-
-      // Only overwrite persistent cache with successful endpoint results.
-      // A temporary Render/network failure must never erase good cached data.
-      await AgentCacheStorage.save(
-        pending: pending
-            .map((item) => item.raw)
-            .where((item) => item.isNotEmpty)
-            .toList(),
-        approved: approved
-            .map((item) => item.raw)
-            .where((item) => item.isNotEmpty)
-            .toList(),
-        rejected: rejected
-            .map((item) => item.raw)
-            .where((item) => item.isNotEmpty)
-            .toList(),
-        pois: pois.toList(growable: false),
-      );
-    } catch (e) {
-      error.value = e.toString().replaceFirst('Exception: ', '');
+    } catch (errorValue) {
+      error.value = errorValue.toString().replaceFirst('Exception: ', '');
+      // We cannot claim the lists are live if the network refresh failed.
+      pending.clear();
+      approved.clear();
+      rejected.clear();
+      pois.clear();
+      hasLoaded.value = false;
     } finally {
       isLoading.value = false;
-    }
-  }
-
-  List<AgentProperty> _parseCachedProperties(dynamic value) {
-    if (value is! List) return const <AgentProperty>[];
-    return value.whereType<Map>().map((item) {
-      final json = item.map((key, value) => MapEntry(key.toString(), value));
-      return AgentProperty.fromJson(json);
-    }).where((item) => item.id > 0).toList(growable: false);
-  }
-
-  Future<List<AgentProperty>?> _safeProperties(String status) async {
-    try {
-      return await dataSource.getProperties(status);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<List<Map<String, dynamic>>?> _safePois() async {
-    try {
-      return await dataSource.getPois();
-    } catch (_) {
-      return null;
     }
   }
 

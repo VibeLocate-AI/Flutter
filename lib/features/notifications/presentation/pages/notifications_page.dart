@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/localization/localization.dart';
+import '../../../../core/errors/exceptions.dart';
+import '../../../../core/widgets/no_internet_view.dart';
 import '../../../../app/navigation/app_bar_actions.dart';
 import 'package:get/get.dart';
 import '../../notifications_dependencies.dart';
@@ -19,6 +21,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
   bool _loading = true;
   bool _working = false;
   String? _error;
+  bool _offline = false;
   List<NotificationModel> _items = const [];
 
   @override
@@ -31,6 +34,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
     setState(() {
       _loading = true;
       _error = null;
+      _offline = false;
     });
 
     try {
@@ -41,6 +45,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
         _loading = false;
       });
       _refreshBadge();
+    } on NetworkException catch (error) {
+      if (!mounted) return;
+      setState(() { _loading = false; _offline = true; _error = error.message; });
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -188,7 +195,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
         child: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error != null
-                ? _errorView(theme, localization)
+                ? (_offline ? ListView(children: [SizedBox(
+                    height: MediaQuery.sizeOf(context).height * .7,
+                    child: NoInternetView(onRetry: _load))])
+                   : _errorView(theme, localization))
                 : _items.isEmpty
                     ? _empty(theme, localization)
                     : ListView.separated(

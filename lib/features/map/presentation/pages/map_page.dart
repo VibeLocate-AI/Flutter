@@ -194,23 +194,40 @@ class _MapPageState extends State<MapPage> {
     double latitude,
     double longitude,
   ) async {
-    final pois = await NearbyPoiService.instance.nearby(
-      latitude,
-      longitude,
-    );
-    if (!mounted) return;
-    setState(() => _nearbyPois = pois);
+    try {
+      final pois = await NearbyPoiService.instance.nearby(latitude, longitude);
+      if (!mounted) return;
+      setState(() => _nearbyPois = pois);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _nearbyPois = const []);
+    }
   }
 
   Future<void> _loadNearbyPois(MapLocationModel property) async {
     // POIs are loaded independently from the property API, so they never
     // block the map or property cards from appearing.
-    final pois = await NearbyPoiService.instance.nearby(
-      property.latitude,
-      property.longitude,
-    );
-    if (!mounted || _selected?.id != property.id) return;
-    setState(() => _nearbyPois = pois);
+    try {
+      final pois = await NearbyPoiService.instance.nearby(property.latitude, property.longitude);
+      if (!mounted || _selected?.id != property.id) return;
+      setState(() => _nearbyPois = pois);
+    } catch (_) {
+      if (!mounted || _selected?.id != property.id) return;
+      setState(() => _nearbyPois = const []);
+    }
+  }
+
+  String _poiIcon(NearbyPoiModel poi) {
+    final type = '${poi.subcategory} ${poi.category} ${poi.name}'.toLowerCase();
+    if (type.contains('pharmacy') || type.contains('صيدلية') || type.contains('chemist')) return '💊';
+    if (type.contains('hospital') || type.contains('clinic') || type.contains('medical') || type.contains('مستشفى') || type.contains('عيادة')) return '🏥';
+    if (type.contains('cafe') || type.contains('coffee') || type.contains('مقهى') || type.contains('كوفي')) return '☕';
+    if (type.contains('police') || type.contains('شرطة')) return '👮';
+    if (type.contains('school') || type.contains('مدرسة')) return '🏫';
+    if (type.contains('supermarket') || type.contains('market') || type.contains('grocery') || type.contains('سوبرماركت')) return '🛒';
+    if (type.contains('restaurant') || type.contains('مطعم')) return '🍽️';
+    if (type.contains('transit') || type.contains('station') || type.contains('metro') || type.contains('محطة')) return '🚉';
+    return poi.icon.isNotEmpty ? poi.icon : '📍';
   }
 
   Future<void> _goToCurrentLocation() async {
@@ -325,34 +342,14 @@ class _MapPageState extends State<MapPage> {
                       location.latitude,
                       location.longitude,
                     ),
-                    width: selected ? 58 : 42,
-                    height: selected ? 58 : 42,
+                    width: selected ? 58 : 48,
+                    height: selected ? 62 : 54,
                     child: GestureDetector(
                       onTap: () => _selectLocation(location),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? theme.colorScheme.secondary
-                              : theme.colorScheme.primary,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: theme.colorScheme.surface,
-                            width: 3,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.20),
-                              blurRadius: 9,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Icon(
-                          Icons.location_on_rounded,
-                          color: theme.colorScheme.onPrimary,
-                          size: selected ? 28 : 21,
-                        ),
+                      child: _PropertyMapPin(
+                        selected: selected,
+                        color: theme.colorScheme.primary,
+                        selectedColor: theme.colorScheme.secondary,
                       ),
                     ),
                   );
@@ -364,18 +361,15 @@ class _MapPageState extends State<MapPage> {
                   _nearbyProperties.map(
                     (location) => Marker(
                       point: LatLng(location.latitude, location.longitude),
-                      width: 44,
-                      height: 44,
+                      width: 48,
+                      height: 54,
                       child: GestureDetector(
                         onTap: () => _selectLocation(location),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surface,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: theme.colorScheme.primary, width: 2),
-                            boxShadow: const [BoxShadow(blurRadius: 7, offset: Offset(0, 3), color: Colors.black26)],
-                          ),
-                          child: Icon(Icons.home_work_rounded, color: theme.colorScheme.primary, size: 20),
+                        child: _PropertyMapPin(
+                          selected: false,
+                          color: theme.colorScheme.primary,
+                          selectedColor: theme.colorScheme.secondary,
+                          compact: true,
                         ),
                       ),
                     ),
@@ -383,13 +377,13 @@ class _MapPageState extends State<MapPage> {
                 );
               }
 
-              if (_selected != null && _nearbyPois.isNotEmpty) {
+              if (_nearbyPois.isNotEmpty) {
                 markers.addAll(
                   _nearbyPois.map(
                     (poi) => Marker(
                       point: LatLng(poi.latitude, poi.longitude),
-                      width: 40,
-                      height: 40,
+                      width: 42,
+                      height: 42,
                       child: Container(
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
@@ -408,8 +402,8 @@ class _MapPageState extends State<MapPage> {
                           ],
                         ),
                         child: Text(
-                          poi.icon,
-                          style: const TextStyle(fontSize: 18),
+                          _poiIcon(poi),
+                          style: const TextStyle(fontSize: 20),
                         ),
                       ),
                     ),
@@ -623,6 +617,50 @@ class _MapMessageCard extends StatelessWidget {
   }
 }
 
+class _PropertyMapPin extends StatelessWidget {
+  const _PropertyMapPin({
+    required this.selected,
+    required this.color,
+    required this.selectedColor,
+    this.compact = false,
+  });
+
+  final bool selected;
+  final Color color;
+  final Color selectedColor;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final pinColor = selected ? selectedColor : color;
+    final iconSize = compact ? 17.0 : (selected ? 23.0 : 20.0);
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        Icon(
+          Icons.location_on_rounded,
+          size: compact ? 48 : (selected ? 58 : 52),
+          color: Colors.white,
+          shadows: const [Shadow(color: Colors.black26, blurRadius: 5, offset: Offset(0, 2))],
+        ),
+        Icon(
+          Icons.location_on_rounded,
+          size: compact ? 43 : (selected ? 53 : 47),
+          color: pinColor,
+        ),
+        Positioned(
+          top: compact ? 10 : (selected ? 11 : 12),
+          child: Icon(
+            Icons.apartment_rounded,
+            size: iconSize,
+            color: Colors.white,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _SelectedPropertyCard extends StatelessWidget {
   const _SelectedPropertyCard({
     required this.location,
@@ -648,16 +686,18 @@ class _SelectedPropertyCard extends StatelessWidget {
     final imageSize = width < 370 ? 64.0 : 76.0;
 
     return Card(
-      elevation: 10,
+      elevation: 12,
       margin: EdgeInsets.zero,
+      color: theme.colorScheme.surface,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: .7)),
       ),
       child: InkWell(
         onTap: location.propertyId == null ? null : () => onPropertyTap(location),
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(9),
           child: Row(
             children: [
               ClipRRect(

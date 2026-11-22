@@ -163,7 +163,7 @@ class PropertyModel {
     if (value.contains('reject')) return 'rejected';
     if (value.contains('approv') || value == 'accepted') return 'approved';
     if (value.contains('pending') || value.contains('review') || value == 'submitted') return 'pending';
-    return value.isEmpty ? 'pending' : value;
+    return value; // Unknown is not silently treated as pending.
   }
 
   factory PropertyModel.fromJson(
@@ -174,6 +174,13 @@ class PropertyModel {
         json['primaryImage'] ??
         json['cover_image'] ??
         json['coverImage'] ??
+        json['cover_image_url'] ??
+        json['coverImageUrl'] ??
+        json['primary_image_url'] ??
+        json['primaryImageUrl'] ??
+        json['thumbnail_url'] ??
+        json['thumbnail'] ??
+        json['main_image'] ??
         json['image_url'] ??
         json['image'];
 
@@ -207,7 +214,11 @@ class PropertyModel {
 
     final imagesJson = rawImages is List
         ? rawImages
-        : const [];
+        : rawImages is Map
+            ? ((rawImages['data'] ?? rawImages['images'] ?? rawImages['items']) is List
+                ? (rawImages['data'] ?? rawImages['images'] ?? rawImages['items']) as List
+                : const <dynamic>[])
+            : const <dynamic>[];
 
     final featuresJson =
         json['features'] is List
@@ -497,8 +508,13 @@ class PropertyModel {
     required List imagesJson,
     required int propertyId,
   }) {
-    if (primaryImageJson is Map<String, dynamic>) {
-      final parsed = PropertyImageModel.fromJson(primaryImageJson);
+    if (primaryImageJson is Map) {
+      final normalized = primaryImageJson.map((key, value) => MapEntry(key.toString(), value));
+      final nested = normalized['data'] ?? normalized['image'] ?? normalized['file'];
+      if (nested is Map) {
+        normalized.addAll(nested.map((key, value) => MapEntry(key.toString(), value)));
+      }
+      final parsed = PropertyImageModel.fromJson(normalized);
       if (parsed.imageUrl.isNotEmpty) return parsed;
     }
 

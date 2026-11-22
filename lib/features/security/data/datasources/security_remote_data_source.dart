@@ -1,5 +1,6 @@
 import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/errors/exceptions.dart';
 import '../models/session_model.dart';
 import '../models/two_factor_model.dart';
 
@@ -132,7 +133,7 @@ class SecurityRemoteDataSourceImpl
 
   @override
   Future<void> verifyTwoFactor(String code) async {
-    await ApiClient.post(
+    final result = await ApiClient.post(
       ApiEndpoints.twoFactor,
       authenticated: true,
       body: {
@@ -140,6 +141,10 @@ class SecurityRemoteDataSourceImpl
         'code': code,
       },
     );
+    if (result['success'] == false ||
+        (result['data'] is Map && (result['data'] as Map)['success'] == false)) {
+      throw ApiException((result['message'] ?? 'Incorrect verification code.').toString());
+    }
   }
 
   @override

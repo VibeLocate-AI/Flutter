@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -86,6 +87,12 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
 
   final Map<String, String> _detailImages =
   <String, String>{};
+
+  // Keep picked image bytes in memory: image_picker may return scaled_*.jpg
+  // files inside cache, and Android can remove those files before upload.
+  final Map<String, Uint8List> _detailImageBytes = <String, Uint8List>{};
+  Uint8List? _coverImageBytes;
+  Uint8List? _identityImageBytes;
 
   final Set<String> _selectedFeatures =
   <String>{};
@@ -2900,9 +2907,11 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
       return;
     }
 
+    final bytes = await image.readAsBytes();
+    if (!mounted) return;
     setState(() {
-      _coverImagePath =
-          image.path;
+      _coverImagePath = image.path;
+      _coverImageBytes = bytes;
     });
   }
 
@@ -2915,9 +2924,11 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
 
     if (image == null) return;
 
+    final bytes = await image.readAsBytes();
     if (!mounted) return;
     setState(() {
       _identityImagePath = image.path;
+      _identityImageBytes = bytes;
     });
   }
 
@@ -2938,10 +2949,11 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
       return;
     }
 
+    final bytes = await image.readAsBytes();
+    if (!mounted) return;
     setState(() {
-      _detailImages[
-      'photo_$index'] =
-          image.path;
+      _detailImages['photo_$index'] = image.path;
+      _detailImageBytes['photo_$index'] = bytes;
     });
   }
 
@@ -2949,9 +2961,8 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
       int index,
       ) {
     setState(() {
-      _detailImages.remove(
-        'photo_$index',
-      );
+      _detailImages.remove('photo_$index');
+      _detailImageBytes.remove('photo_$index');
     });
   }
 
@@ -4421,15 +4432,22 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
           request.fields['features[$index]'] = selectedFeatureIds[index].toString();
         }
 
-        request.files.add(
-          await http.MultipartFile.fromPath('cover_image', _coverImagePath!),
-        );
+        final coverBytes = _coverImageBytes;
+        if (coverBytes == null || coverBytes.isEmpty) {
+          throw StateError('Cover image is no longer available. Please select it again.');
+        }
+        request.files.add(http.MultipartFile.fromBytes(
+          'cover_image', coverBytes,
+          filename: 'cover_image.jpg',
+        ));
         for (var i = 1; i <= 5; i++) {
-          final path = _detailImages['photo_$i'];
-          if (path == null || path.isEmpty) continue;
-          request.files.add(
-            await http.MultipartFile.fromPath('gallery_images[]', path),
-          );
+          final key = 'photo_$i';
+          final bytes = _detailImageBytes[key];
+          if (bytes == null || bytes.isEmpty) continue;
+          request.files.add(http.MultipartFile.fromBytes(
+            'gallery_images[]', bytes,
+            filename: 'property_photo_$i.jpg',
+          ));
         }
 
         return request;
@@ -4459,7 +4477,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
       if (response.statusCode >=
           200 &&
           response.statusCode <
-              300) {
+              300 && data['success'] != false) {
         if (!mounted) {
           return;
         }
@@ -4487,51 +4505,41 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
 
         final propertyId = int.tryParse(propertyValue?.toString() ?? '');
 
-        final temporaryLocalId = -(DateTime.now().millisecondsSinceEpoch);
-        final hasServerPropertyId = propertyId != null && propertyId > 0;
-        final localPropertyId = hasServerPropertyId ? propertyId! : temporaryLocalId;
-        final optimisticProperty = <String, dynamic>{
-          'id': localPropertyId,
-          'type_id': _typeId,
-          'category_id': 0,
-          'status_id': 1,
-          'approval_status': 'pending',
-          'local_pending_sync': !hasServerPropertyId,
-          'is_featured': false,
-          'title': _titleController.text.trim(),
-          'description': _descriptionController.text.trim(),
-          'price': (_aedPrice ?? price).toString(),
-          'currency': 'AED',
-          'listing_type': _listingType,
-          'area_sqft': area,
-          'bedrooms': bedrooms,
-          'bathrooms': bathrooms,
-          'property_condition': _propertyCondition,
-          'address_line_1': _addressController.text.trim(),
-          'address_line_2': _additionalAddressController.text.trim(),
-          'building_name': _buildingController.text.trim(),
-          'latitude': latitude,
-          'longitude': longitude,
-        };
-
-        // Prefer the complete server object when the POST response contains
-        // it, but keep the form data as a guaranteed first-paint fallback.
-        final cachePayload = <String, dynamic>{
-          ...optimisticProperty,
-          ...?returnedProperty,
-          'id': localPropertyId,
-        };
-
-        // Persist even if the create response omits its new ID; a temporary
-        // negative local ID keeps the submitted property visible with Pending
-        // status until the backend returns its real ID on a later refresh.
-        await MyPropertiesStorage.cacheProperty(cachePayload);
+        // A successful API response is required before a property is shown.
+        // No invented negative ID or invented 'pending' approval status.
         if (propertyId != null && propertyId > 0) {
+          final serverStatus = returnedProperty?['approval_status'] ??
+              dataMap?['approval_status'] ?? data['approval_status'];
+          final serverPayload = <String, dynamic>{
+            'id': propertyId,
+            'type_id': _typeId,
+            'title': _titleController.text.trim(),
+            'description': _descriptionController.text.trim(),
+            'price': (_aedPrice ?? price).toString(),
+            'currency': 'AED',
+            'listing_type': _listingType,
+            'area_sqft': area,
+            'bedrooms': bedrooms,
+            'bathrooms': bathrooms,
+            'property_condition': _propertyCondition,
+            'address_line_1': _addressController.text.trim(),
+            'latitude': latitude,
+            'longitude': longitude,
+            ...?returnedProperty,
+            if (serverStatus != null) 'approval_status': serverStatus,
+            'id': propertyId,
+          };
+          await MyPropertiesStorage.cacheProperty(serverPayload);
           await MyPropertiesStorage.remember(propertyId);
+          if (!mounted) return;
+          Navigator.of(context).pop(serverPayload);
+        } else {
+          // The server acknowledged submission but did not return an ID.
+          // Let My Properties fetch the authoritative listing; do not create
+          // a fictitious property that the administrator cannot review.
+          if (!mounted) return;
+          Navigator.of(context).pop(true);
         }
-
-        if (!mounted) return;
-        Navigator.of(context).pop(cachePayload);
         return;
       }
 

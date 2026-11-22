@@ -182,7 +182,7 @@ class AiSearchPropertyModel {
   });
 
   final PropertyModel property;
-  final int matchScore;
+  final int? matchScore;
   final List<String> matched;
   final List<String> missing;
   final bool isExactMatch;
@@ -197,9 +197,10 @@ class AiSearchPropertyModel {
 
     return AiSearchPropertyModel(
       property: PropertyModel.fromJson(propertyJson),
-      matchScore: int.tryParse(
-        (json['match_score'] ?? json['score'] ?? 0).toString(),
-      ) ?? 0,
+      matchScore: _parseScore(
+        json['match_score'] ?? json['matchScore'] ?? json['compatibility_score'] ?? json['score'] ??
+            (rawProperty is Map ? (rawProperty['match_score'] ?? rawProperty['matchScore'] ?? rawProperty['score']) : null),
+      ),
       matched: json['matched'] is List
           ? (json['matched'] as List)
           .map((value) => value.toString())
@@ -212,5 +213,15 @@ class AiSearchPropertyModel {
           : const [],
       isExactMatch: json['is_exact_match'] == true,
     );
+  }
+
+  static int? _parseScore(dynamic raw) {
+    if (raw == null) return null;
+    final value = raw is num ? raw.toDouble() : double.tryParse(raw.toString());
+    if (value == null || !value.isFinite || value < 0) return null;
+    // APIs sometimes return 0..1 confidence and sometimes 0..100 percentages.
+    final percent = value <= 1 ? value * 100 : value;
+    if (percent > 100) return null;
+    return percent.round();
   }
 }

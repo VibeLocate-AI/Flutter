@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../app/app_router.dart';
 import '../../../../core/errors/exceptions.dart';
 import '../../../../core/localization/localization.dart';
+import '../../../../core/localization/locale_manager.dart';
 import '../../auth_dependencies.dart';
 import '../widgets/auth_header.dart';
 import '../widgets/auth_text_field.dart';
@@ -54,48 +55,15 @@ class _ResetPasswordPageState
     super.dispose();
   }
 
-  bool _isStrongPassword(String password) {
-    return password.length >= 8 &&
-        RegExp(r'[A-Z]').hasMatch(password) &&
-        RegExp(r'[a-z]').hasMatch(password) &&
-        RegExp(r'[0-9]').hasMatch(password) &&
-        RegExp(
-          r'[!@#$%^&*(),.?":{}|<>_\-\\/\[\]+=;]',
-        ).hasMatch(password);
-  }
-
-  String? _passwordValidator(
-      String? value,
-      AppLocalization localization,
-      ) {
+  String? _passwordValidator(String? value, AppLocalization localization) {
     if (value == null || value.isEmpty) {
-      return localization.translate(
-        'password_required',
-      );
+      return localization.translate('password_required');
     }
-
     if (value.length < 8) {
-      return 'Password must be at least 8 characters';
+      return LocaleManager.instance.isArabic
+          ? 'كلمة المرور يجب أن تكون 8 أحرف على الأقل'
+          : 'Password must be at least 8 characters';
     }
-
-    if (!RegExp(r'[A-Z]').hasMatch(value)) {
-      return 'Password must contain an uppercase letter';
-    }
-
-    if (!RegExp(r'[a-z]').hasMatch(value)) {
-      return 'Password must contain a lowercase letter';
-    }
-
-    if (!RegExp(r'[0-9]').hasMatch(value)) {
-      return 'Password must contain a number';
-    }
-
-    if (!RegExp(
-      r'[!@#$%^&*(),.?":{}|<>_\-\\/\[\]+=;]',
-    ).hasMatch(value)) {
-      return 'Password must contain a special character';
-    }
-
     return null;
   }
 
@@ -133,17 +101,6 @@ class _ResetPasswordPageState
 
     final confirmPassword =
         _confirmPasswordController.text;
-
-    if (!_isStrongPassword(password)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Please create a strong password before continuing.',
-          ),
-        ),
-      );
-      return;
-    }
 
     if (password != confirmPassword) {
       ScaffoldMessenger.of(context).showSnackBar(

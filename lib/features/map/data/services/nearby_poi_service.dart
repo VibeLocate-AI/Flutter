@@ -5,13 +5,15 @@ import 'package:latlong2/latlong.dart';
 
 import '../models/nearby_poi_model.dart';
 
+/// Uses the same bundled POI dataset as the map, including each record's icon.
+/// No demo POIs or invented locations are added when data is missing.
 class NearbyPoiService {
   NearbyPoiService._();
   static final NearbyPoiService instance = NearbyPoiService._();
 
   static const _assetPath = 'assets/data/dubai_pois.json';
-  static const _radiusKm = 3.0;
-  static const _maxResults = 5;
+  static const _defaultRadiusKm = 3.0;
+  static const _defaultLimit = 12;
 
   List<NearbyPoiModel>? _cache;
   Future<List<NearbyPoiModel>>? _loading;
@@ -29,8 +31,16 @@ class NearbyPoiService {
       if (decoded is! List) return const [];
       final parsed = decoded
           .whereType<Map>()
-          .map((item) => NearbyPoiModel.fromJson(item.map((k, v) => MapEntry(k.toString(), v))))
-          .where((poi) => poi.latitude != 0 && poi.longitude != 0 && poi.name.isNotEmpty)
+          .map((item) => NearbyPoiModel.fromJson(
+                item.map((key, value) => MapEntry(key.toString(), value)),
+              ))
+          .where((poi) =>
+              poi.latitude.isFinite &&
+              poi.longitude.isFinite &&
+              poi.latitude.abs() <= 90 &&
+              poi.longitude.abs() <= 180 &&
+              !(poi.latitude == 0 && poi.longitude == 0) &&
+              poi.name.isNotEmpty)
           .toList(growable: false);
       _cache = parsed;
       return parsed;
@@ -43,46 +53,48 @@ class NearbyPoiService {
   Future<List<NearbyPoiModel>> nearby(
     double latitude,
     double longitude, {
-    double radiusKm = _radiusKm,
-    int limit = _maxResults,
+    double radiusKm = _defaultRadiusKm,
+    int limit = _defaultLimit,
   }) async {
+    if (!latitude.isFinite ||
+        !longitude.isFinite ||
+        latitude.abs() > 90 ||
+        longitude.abs() > 180 ||
+        (latitude == 0 && longitude == 0)) {
+      return const [];
+    }
+
     final all = await load();
+    if (all.isEmpty) return const [];
+
     final center = LatLng(latitude, longitude);
     final distance = Distance();
-    final results = <({NearbyPoiModel poi, double km})>[];
-
+    final found = <({NearbyPoiModel poi, double meters})>[];
     for (final poi in all) {
-      final km = distance.as(LengthUnit.Kilometer, center, LatLng(poi.latitude, poi.longitude));
-      if (km <= radiusKm) results.add((poi: poi, km: km));
+      final meters = distance.as(
+        LengthUnit.Meter,
+        center,
+        LatLng(poi.latitude, poi.longitude),
+      );
+      if (meters <= radiusKm * 1000) {
+        found.add((poi: poi, meters: meters));
+      }
     }
 
-    results.sort((a, b) => a.km.compareTo(b.km));
-    final real = results.take(limit).map((entry) => entry.poi).toList(growable: false);
-    if (real.length >= 4) return real;
-
-    // Ensure every selected property has a useful nearby panel even when the
-    // local POI dataset has a gap. These are intentionally local demo records,
-    // never selectable map markers, and use both Arabic and English labels.
-    final generated = <NearbyPoiModel>[...real];
-    const labels = [
-      ('Coffee Point', 'مقهى قريب', '☕'),
-      ('Pharmacy', 'صيدلية قريبة', '💊'),
-      ('Supermarket', 'سوبرماركت قريب', '🛒'),
-      ('Restaurant', 'مطعم قريب', '🍽️'),
-    ];
-    for (var i = 0; i < labels.length && generated.length < limit; i++) {
-      final offset = 0.003 + i * 0.0012;
-      generated.add(NearbyPoiModel(
-        id: -((latitude.abs() * 100000).round() + i + 1),
-        name: labels[i].$1,
-        nameAr: labels[i].$2,
-        category: 'demo',
-        subcategory: 'nearby',
-        latitude: latitude + offset,
-        longitude: longitude + offset * 0.7,
-        icon: labels[i].$3,
-      ));
-    }
-    return generated.take(limit).toList(growable: false);
+    found.sort((a, b) => a.meters.compareTo(b.meters));
+    return found.take(limit).map((entry) {
+      final poi = entry.poi;
+      return NearbyPoiModel(
+        id: poi.id,
+        name: poi.name,
+        nameAr: poi.nameAr,
+        category: poi.category,
+        subcategory: poi.subcategory,
+        latitude: poi.latitude,
+        longitude: poi.longitude,
+        icon: poi.icon,
+        distanceMeters: entry.meters,
+      );
+    }).toList(growable: false);
   }
 }

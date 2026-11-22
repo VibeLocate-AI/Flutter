@@ -26,7 +26,7 @@ import '../widgets/property_filter_sheet.dart';
 import '../widgets/property_section_header.dart';
 import '../widgets/recommended_property_card.dart';
 import '../widgets/top_agent_card.dart';
-import '../../../agent/presentation/pages/agent_profile_page.dart';
+import '../../../agent/presentation/pages/agent_details_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -56,6 +56,7 @@ class _HomePageState extends State<HomePage> {
 
   bool _isAiSearching = false;
   String? _aiSearchError;
+  bool _aiSearchOffline = false;
 
   AiSearchResponseModel? _aiSearchResponse;
   PropertyModel? _highlightedProperty;
@@ -127,6 +128,7 @@ class _HomePageState extends State<HomePage> {
           _errorMessage = controller.errorMessage;
           _aiSearchResponse = controller.aiSearchResponse;
           _aiSearchError = controller.aiSearchError;
+          _aiSearchOffline = controller.aiSearchOffline;
           _isAiSearching = controller.isAiSearching;
         });
       }
@@ -203,6 +205,7 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _aiSearchResponse = controller.aiSearchResponse;
       _aiSearchError = controller.aiSearchError;
+      _aiSearchOffline = controller.aiSearchOffline;
       _isAiSearching = controller.isAiSearching;
     });
     await searchFuture;
@@ -210,6 +213,7 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _aiSearchResponse = controller.aiSearchResponse;
       _aiSearchError = controller.aiSearchError;
+      _aiSearchOffline = controller.aiSearchOffline;
       _isAiSearching = controller.isAiSearching;
     });
   }
@@ -228,6 +232,8 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _searchController.clear();
       _searchQuery = '';
+      _selectedTypeId = null;
+      _filterValues = const PropertyFilterValues();
       _aiSearchResponse = null;
       _aiSearchError = null;
       _isAiSearching = false;
@@ -544,6 +550,7 @@ class _HomePageState extends State<HomePage> {
     _errorMessage = controller.errorMessage;
     _aiSearchResponse = controller.aiSearchResponse ?? _aiSearchResponse;
     _aiSearchError = controller.aiSearchError;
+    _aiSearchOffline = controller.aiSearchOffline;
     _isAiSearching = controller.isAiSearching;
     _isLoading = controller.isLoading && _home == null;
     return Scaffold(
@@ -575,7 +582,7 @@ class _HomePageState extends State<HomePage> {
     }
 
     if (_errorMessage != null) {
-      final networkError = _errorMessage!.toLowerCase().contains('timed out') ||
+      final networkError = _errorMessage!.toLowerCase().contains('network unavailable') ||
           _errorMessage!.toLowerCase().contains('internet') ||
           _errorMessage!.toLowerCase().contains('connection') ||
           _errorMessage!.toLowerCase().contains('socket') ||
@@ -679,12 +686,13 @@ class _HomePageState extends State<HomePage> {
                 _performAiSearch,
                 isLoading:
                 _isAiSearching,
+                isSearching: isSearchMode,
+                onCancel: _clearSearch,
               ),
             ),
           ),
-          // Keep the filter chips directly under the search field so they
-          // remain immediately accessible on every screen size.
-          SliverPadding(
+          // Category and property type filters are hidden in AI search mode.
+          if (!isSearchMode) SliverPadding(
             padding: EdgeInsets.fromLTRB(16, isSearchMode ? 0 : 4, 16, 0),
             sliver: SliverToBoxAdapter(
               child: PropertyCategories(
@@ -1091,7 +1099,9 @@ class _HomePageState extends State<HomePage> {
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => const AgentProfilePage(),
+                          builder: (_) => AgentDetailsPage(
+                            agentId: home.topAgents[index].userId,
+                          ),
                         ),
                       ),
                     );
@@ -1180,11 +1190,22 @@ class _HomePageState extends State<HomePage> {
         return [
           SliverFillRemaining(
             hasScrollBody: false,
-            child: NoResultsView(
-              title: localization.translate('ai_search_error'),
-              message: _aiSearchError,
-              onClear: _clearSearch,
-            ),
+            child: _aiSearchOffline
+                ? NoInternetView(onRetry: _performAiSearch)
+                : Center(child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline_rounded, size: 44),
+                        const SizedBox(height: 12),
+                        Text(_aiSearchError!, textAlign: TextAlign.center),
+                        const SizedBox(height: 14),
+                        FilledButton(onPressed: _performAiSearch,
+                          child: Text(localization.translate('try_again'))),
+                      ],
+                    ),
+                  )),
           ),
         ];
       }
@@ -1195,11 +1216,12 @@ class _HomePageState extends State<HomePage> {
       ];
     }
 
+    final explicitBudget = _extractBudget(_searchQuery);
     final filteredResults = response.properties.where((result) {
-      return _filterProperties(
-        [result.property],
-        applySearchText: false,
-      ).isNotEmpty;
+      // AI results must be taken from the backend without hidden stale UI filters.
+      const passesUiFilters = true;
+      final passesBudget = explicitBudget == null || result.property.price <= explicitBudget;
+      return passesUiFilters && passesBudget;
     }).toList(growable: false);
 
     return [
@@ -1316,6 +1338,13 @@ class _HomePageState extends State<HomePage> {
     ];
   }
 
+  double? _extractBudget(String query) {
+    final normalized = query.toLowerCase().replaceAll(',', '').replaceAll('٬', '');
+    final match = RegExp(r'(?:under|below|less than|max(?:imum)?|تحت|أقل من|اقل من)\s*(?:aed|د\.?إ\.?|درهم)?\s*([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*(?:aed|درهم)').firstMatch(normalized);
+    final raw = match?.group(1) ?? match?.group(2);
+    return raw == null ? null : double.tryParse(raw);
+  }
+
   String _buildUnderstandingText(
       AiSearchUnderstandingModel understood,
       AppLocalization localization,
@@ -1362,30 +1391,19 @@ class _HomePageState extends State<HomePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.only(start: 4, bottom: 7),
-          child: Row(
-            children: [
+        if (result.matchScore != null)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 4, bottom: 7),
+            child: Row(children: [
               Icon(Icons.auto_awesome_rounded, size: 16, color: theme.colorScheme.primary),
               const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primary,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '${result.matchScore}% AI Match',
-                  style: TextStyle(
-                    color: theme.colorScheme.onPrimary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
+                decoration: BoxDecoration(color: theme.colorScheme.primary, borderRadius: BorderRadius.circular(10)),
+                child: Text('${result.matchScore}% AI Match', style: TextStyle(color: theme.colorScheme.onPrimary, fontSize: 11, fontWeight: FontWeight.w800)),
               ),
-            ],
+            ]),
           ),
-        ),
         RecommendedPropertyCard(
           property: result.property,
           onTap: () => _openProperty(result.property.id),

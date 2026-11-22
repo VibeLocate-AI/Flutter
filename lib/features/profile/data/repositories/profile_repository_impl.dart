@@ -1,4 +1,5 @@
 import '../../../../core/storage/token_storage.dart';
+import '../../../../core/errors/exceptions.dart';
 import '../../domain/repositories/profile_repository.dart';
 import '../datasources/profile_remote_data_source.dart';
 import '../models/profile_model.dart';
@@ -25,17 +26,20 @@ class ProfileRepositoryImpl implements ProfileRepository {
     required String country,
     required String bio,
   }) async {
-    final profile = ProfileModel.fromJson(
-      await remoteDataSource.updateProfile({
-        'full_name': fullName,
-        'email': email,
-        'phone': phone,
-        'city': city,
-        'country': country,
-        'bio': bio,
-      }),
-    );
-    return _mergeLocal(profile);
+    final response = await remoteDataSource.updateProfile({
+      'full_name': fullName,
+      'email': email,
+      'phone': phone,
+      'city': city,
+      'country': country,
+      'bio': bio,
+    });
+    if (response['success'] == false) {
+      throw ApiException((response['message'] ?? 'Profile update failed.').toString());
+    }
+    // Never report local-only changes as saved. Reload the authoritative data.
+    final refreshed = await remoteDataSource.getProfile();
+    return _mergeLocal(ProfileModel.fromJson(refreshed));
   }
 
   @override
@@ -68,10 +72,27 @@ class ProfileRepositoryImpl implements ProfileRepository {
 
   @override
   Future<ProfileModel> uploadAvatar(String filePath) async {
-    final profile = ProfileModel.fromJson(
-      await remoteDataSource.uploadAvatar(filePath),
-    );
-    return _mergeLocal(profile);
+    // The upload success body may include only a message. Always fetch the
+    // saved profile to obtain the server's latest avatar URL.
+    final uploadResponse = await remoteDataSource.uploadAvatar(filePath);
+    if (uploadResponse['success'] == false) {
+      throw ApiException((uploadResponse['message'] ?? 'Avatar upload failed.').toString());
+    }
+    final uploaded = ProfileModel.fromJson(uploadResponse);
+    ProfileModel refreshed;
+    try {
+      refreshed = ProfileModel.fromJson(await remoteDataSource.getProfile());
+    } catch (_) {
+      if (uploaded.avatarUrl == null || uploaded.avatarUrl!.isEmpty) rethrow;
+      refreshed = uploaded;
+    }
+    if (refreshed.avatarUrl == null || refreshed.avatarUrl!.isEmpty) {
+      if (uploaded.avatarUrl == null || uploaded.avatarUrl!.isEmpty) {
+        throw const ServerException('The server did not return the updated profile photo.');
+      }
+      refreshed = refreshed.copyWith(avatarUrl: uploaded.avatarUrl);
+    }
+    return _mergeLocal(refreshed);
   }
 
   Future<ProfileModel> _mergeLocal(ProfileModel profile) async {

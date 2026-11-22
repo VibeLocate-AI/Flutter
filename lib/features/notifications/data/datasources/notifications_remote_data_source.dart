@@ -1,5 +1,6 @@
 import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/errors/exceptions.dart';
 import '../models/notification_model.dart';
 
 abstract class NotificationsRemoteDataSource {
@@ -50,7 +51,10 @@ class NotificationsRemoteDataSourceImpl
       }
     }
 
-    return const [];
+    if (response['success'] == true && response['total'] == 0) {
+      return const [];
+    }
+    throw const ServerException('The notifications service did not return a list.');
   }
 
   List<dynamic>? _extractList(dynamic value) {

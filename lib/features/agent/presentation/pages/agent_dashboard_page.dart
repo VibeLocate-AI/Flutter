@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import '../../agent_controller.dart';
 import '../../data/models/agent_property.dart';
 import '../../../properties/presentation/pages/add_property_page.dart';
+import '../../../../core/widgets/no_internet_view.dart';
 
 class AgentDashboardPage extends StatefulWidget {
   const AgentDashboardPage({super.key});
@@ -49,6 +50,11 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
 
         if (controller.isLoading.value && !hasData) {
           return const Center(child: CircularProgressIndicator());
+        }
+        final error = controller.error.value?.toLowerCase() ?? '';
+        if (!hasData && (error.contains('internet') || error.contains('socket') ||
+            error.contains('connection') || error.contains('failed host lookup'))) {
+          return NoInternetView(onRetry: controller.load);
         }
 
         return RefreshIndicator(

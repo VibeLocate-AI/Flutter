@@ -195,7 +195,7 @@ Future<void> _showLanguageSheet(BuildContext context) async {
             ),
             const SizedBox(height: 16),
             ListTile(
-              leading: const Icon(Icons.language_rounded),
+              leading: const Text('🇬🇧', style: TextStyle(fontSize: 27)),
               title: Text(localization.translate('english')),
               trailing: current.languageCode == 'en'
                   ? Icon(Icons.check_circle_rounded, color: Theme.of(context).colorScheme.primary)
@@ -206,7 +206,7 @@ Future<void> _showLanguageSheet(BuildContext context) async {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.language_rounded),
+              leading: const Text('🇵🇸', style: TextStyle(fontSize: 27)),
               title: Text(localization.translate('arabic')),
               trailing: current.languageCode == 'ar'
                   ? Icon(Icons.check_circle_rounded, color: Theme.of(context).colorScheme.primary)

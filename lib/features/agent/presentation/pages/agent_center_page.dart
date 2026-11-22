@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import '../../agent_controller.dart';
 import 'agent_dashboard_page.dart';
 import 'agent_profile_page.dart';
+import '../../../../core/widgets/no_internet_view.dart';
 
 /// Agent Center contains only features backed by the Laravel Agent contract.
 ///
@@ -81,6 +82,12 @@ class _AgentCenterPageState extends State<AgentCenterPage> {
             controller.rejected.isNotEmpty ||
             controller.pois.isNotEmpty;
 
+        final error = controller.error.value?.toLowerCase() ?? '';
+        if (!hasData && !controller.isLoading.value &&
+            (error.contains('internet') || error.contains('socket') ||
+             error.contains('connection') || error.contains('failed host lookup'))) {
+          return NoInternetView(onRetry: controller.load);
+        }
         return RefreshIndicator(
           onRefresh: controller.load,
           child: ListView(

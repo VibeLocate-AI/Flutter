@@ -50,10 +50,8 @@ class ReviewsRemoteDataSourceImpl
     required double rating,
     String? review,
   }) async {
-    // Laravel's ReviewController intentionally uses POST for both create
-    // and update: if the authenticated user already has a review for this
-    // property, store() updates that review.
-    final response = await ApiClient.post(
+    // Postman specifies PUT when updating an existing review.
+    final response = await ApiClient.put(
       ApiEndpoints.propertyReview(propertyId),
       authenticated: true,
       body: {

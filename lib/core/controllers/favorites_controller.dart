@@ -27,6 +27,26 @@ class FavoritesController extends GetxController {
   bool isFavorite(int id) => favoriteIds.contains(id);
   bool isPending(int id) => pendingIds.contains(id);
 
+  /// Drop the previous account's in-memory favorites after login/logout.
+  /// The next initialize restores only the cache keyed to the active identity.
+  Future<void> resetForAccountChange({bool reloadForCurrentAccount = false}) async {
+    items.clear();
+    favoriteIds.clear();
+    pendingIds.clear();
+    _overrides.clear();
+    _pendingDesired.clear();
+    hasLoaded.value = false;
+    isLoading.value = false;
+    error.value = null;
+    items.refresh();
+    favoriteIds.refresh();
+    pendingIds.refresh();
+    await _restoreCache();
+    if (reloadForCurrentAccount) {
+      await reload(showLoader: false);
+    }
+  }
+
   Future<void> initialize() async {
     if (hasLoaded.value || isLoading.value) return;
     await _restoreCache();

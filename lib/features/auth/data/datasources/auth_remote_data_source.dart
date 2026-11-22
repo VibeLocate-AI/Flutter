@@ -1,4 +1,8 @@
+import 'package:get/get.dart';
+
+import '../../../../core/controllers/favorites_controller.dart';
 import '../../../../core/constants/api_endpoints.dart';
+import '../../../../core/errors/exceptions.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/storage/token_storage.dart';
 import '../models/auth_tokens_model.dart';
@@ -82,10 +86,10 @@ class AuthRemoteDataSourceImpl
       body: request.toJson(),
     );
 
+    _ensureAuthActionSucceeded(response, fallback: 'Registration failed.');
     await TokenStorage.saveRole(request.roleSlug);
-    return RegisterResponseModel.fromJson(
-      response,
-    );
+    await TokenStorage.saveEmail(request.email.trim().toLowerCase());
+    return RegisterResponseModel.fromJson(response);
   }
 
   @override
@@ -107,7 +111,9 @@ class AuthRemoteDataSourceImpl
         'license_number': licenseNumber,
       },
     );
+    _ensureAuthActionSucceeded(response, fallback: 'Agent registration failed.');
     await TokenStorage.saveRole('agent');
+    await TokenStorage.saveEmail(request.email.trim().toLowerCase());
     return RegisterResponseModel.fromJson(response);
   }
 
@@ -123,9 +129,13 @@ class AuthRemoteDataSourceImpl
     final response = await ApiClient.post(
       ApiEndpoints.verifyOtp,
       body: {
-        'email': email,
-        'otp': otp,
+        'email': email.trim().toLowerCase(),
+        'otp': otp.trim(),
       },
+    );
+    _ensureAuthActionSucceeded(
+      response,
+      fallback: 'The verification code could not be verified.',
     );
 
     final tokens = AuthTokensModel.fromJson(response);
@@ -167,12 +177,46 @@ class AuthRemoteDataSourceImpl
   Future<void> resendOtp({
     required String email,
   }) async {
-    await ApiClient.post(
+    final normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail.isEmpty ||
+        !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(normalizedEmail)) {
+      throw const FormatException('Enter a valid email address to receive the verification code.');
+    }
+
+    final response = await ApiClient.post(
       ApiEndpoints.resendOtp,
-      body: {
-        'email': email,
-      },
+      body: {'email': normalizedEmail},
     );
+    _ensureAuthActionSucceeded(
+      response,
+      fallback: 'The server did not confirm that the verification email was sent. Try sending the code again.',
+    );
+  }
+
+  /// Some Laravel responses use HTTP 200 while returning {success:false}.
+  /// Do not report a verification email as sent unless the API confirms it.
+  static void _ensureAuthActionSucceeded(
+    Map<String, dynamic> response, {
+    required String fallback,
+  }) {
+    final nested = response['data'];
+    final source = nested is Map
+        ? nested.map((key, value) => MapEntry(key.toString(), value))
+        : response;
+    final success = source['success'] ?? response['success'];
+    if (success == false || success?.toString().toLowerCase() == 'false') {
+      final message = (source['message'] ?? response['message'] ?? fallback)
+          .toString()
+          .trim();
+      throw ApiException(message.isEmpty ? fallback : message);
+    }
+    final status = (source['status'] ?? response['status'])?.toString().toLowerCase();
+    if (status == 'error' || status == 'failed' || status == 'failure') {
+      final message = (source['message'] ?? response['message'] ?? fallback)
+          .toString()
+          .trim();
+      throw ApiException(message.isEmpty ? fallback : message);
+    }
   }
 
   @override
@@ -204,7 +248,12 @@ class AuthRemoteDataSourceImpl
 
     // Keep the authenticated session across app restarts. The refresh token
     // is stored securely and StartupPage restores it before showing Home.
-    await TokenStorage.saveRememberMe(true);
+    await TokenStorage.saveRememberMe(request.rememberMe);
+    if (!request.rememberMe) {
+      // A non-remembered login must not leave an old account's persistent
+      // remember-me preference enabled.
+      await TokenStorage.saveRememberMe(false);
+    }
 
     final user = result.user;
     final userId = user?.id;
@@ -226,6 +275,12 @@ class AuthRemoteDataSourceImpl
     await TokenStorage.saveRole(
       role != null && role.isNotEmpty ? role : 'tenant',
     );
+
+    // FavoritesController is registered permanently. Clear the previous
+    // account's in-memory state and reload under the newly saved identity.
+    if (Get.isRegistered<FavoritesController>()) {
+      await Get.find<FavoritesController>().resetForAccountChange(reloadForCurrentAccount: true);
+    }
 
     return result;
   }
@@ -297,11 +352,13 @@ class AuthRemoteDataSourceImpl
   Future<void> forgotPassword({
     required String email,
   }) async {
-    await ApiClient.post(
+    final response = await ApiClient.post(
       ApiEndpoints.forgotPassword,
-      body: {
-        'email': email,
-      },
+      body: {'email': email.trim().toLowerCase()},
+    );
+    _ensureAuthActionSucceeded(
+      response,
+      fallback: 'The password reset code could not be requested.',
     );
   }
 
@@ -313,9 +370,13 @@ class AuthRemoteDataSourceImpl
     final response = await ApiClient.post(
       ApiEndpoints.verifyResetOtp,
       body: {
-        'email': email,
-        'otp': otp,
+        'email': email.trim().toLowerCase(),
+        'otp': otp.trim(),
       },
+    );
+    _ensureAuthActionSucceeded(
+      response,
+      fallback: 'The password reset code could not be verified.',
     );
 
     final data =
@@ -324,17 +385,12 @@ class AuthRemoteDataSourceImpl
     as Map<String, dynamic>
         : response;
 
-    final resetToken =
-    data['reset_token']?.toString();
-
-    if (resetToken == null ||
-        resetToken.isEmpty) {
-      throw const FormatException(
-        'Reset token was not returned by the server.',
-      );
-    }
-
-    return resetToken;
+    final resetToken = (data['reset_token'] ??
+            data['token'] ?? response['reset_token'] ?? response['token'])
+        ?.toString().trim();
+    // Some deployments use the verified OTP itself as the reset token.
+    // Only use that value after verify-reset-otp has succeeded.
+    return resetToken == null || resetToken.isEmpty ? otp.trim() : resetToken;
   }
 
   @override
@@ -343,13 +399,17 @@ class AuthRemoteDataSourceImpl
     required String token,
     required String newPassword,
   }) async {
-    await ApiClient.post(
+    final response = await ApiClient.post(
       ApiEndpoints.resetPassword,
       body: {
-        'email': email,
+        'email': email.trim().toLowerCase(),
         'token': token,
         'new_password': newPassword,
       },
+    );
+    _ensureAuthActionSucceeded(
+      response,
+      fallback: 'The password could not be reset.',
     );
   }
 
@@ -428,5 +488,8 @@ class AuthRemoteDataSourceImpl
     );
 
     await TokenStorage.clearSession();
+    if (Get.isRegistered<FavoritesController>()) {
+      await Get.find<FavoritesController>().resetForAccountChange();
+    }
   }
 }

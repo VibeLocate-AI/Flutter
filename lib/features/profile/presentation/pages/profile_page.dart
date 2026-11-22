@@ -1,9 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+
+import '../../../../core/controllers/favorites_controller.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/errors/exceptions.dart';
+import '../../../../core/widgets/no_internet_view.dart';
 import '../../../../app/app_router.dart';
 import '../../../../app/navigation/app_bar_actions.dart';
 import '../../../../core/localization/locale_manager.dart';
@@ -30,6 +34,7 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _saving = false;
   bool _currencySaving = false;
   bool _editing = false;
+  bool _offline = false;
 
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
@@ -57,6 +62,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _loadProfile() async {
     if (!mounted) return;
+    _offline = false;
 
     // Render the locally persisted account immediately. The network request
     // updates it in the background instead of blocking the whole Profile page.
@@ -87,8 +93,10 @@ class _ProfilePageState extends State<ProfilePage> {
 
       if (!mounted) return;
       setState(() => _setProfile(profile));
+    } on NetworkException {
+      if (mounted) setState(() => _offline = true);
     } on TimeoutException {
-      // Local profile is already visible; do not block or show an error.
+      // The server may be cold; do not report this as missing internet.
     } catch (_) {
       // Keep the locally persisted profile. A later pull-to-refresh can retry.
     }
@@ -119,7 +127,7 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _saveProfile() async {
     final localization = AppLocalization.of(context);
 
-    if (_nameController.text.trim().isEmpty ||
+    if (_nameController.text.trim().length < 2 ||
         _emailController.text.trim().isEmpty) {
       _showError(
         localization.translate('complete_required_fields'),
@@ -128,6 +136,18 @@ class _ProfilePageState extends State<ProfilePage> {
       return;
     }
 
+    final email = _emailController.text.trim();
+    final phone = _phoneController.text.trim();
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      _showError(LocaleManager.instance.isArabic
+          ? 'يرجى إدخال بريد إلكتروني صحيح' : 'Please enter a valid email address.');
+      return;
+    }
+    if (phone.isNotEmpty && !RegExp(r'^\+?[0-9 ()-]{6,20}$').hasMatch(phone)) {
+      _showError(LocaleManager.instance.isArabic
+          ? 'يرجى إدخال رقم هاتف صحيح' : 'Please enter a valid phone number.');
+      return;
+    }
     setState(() {
       _saving = true;
     });
@@ -197,6 +217,10 @@ class _ProfilePageState extends State<ProfilePage> {
         return;
       }
 
+      if (profile.avatarUrl != null) {
+        await NetworkImage(profile.avatarUrl!).evict();
+      }
+      if (!mounted) return;
       setState(() {
         _setProfile(profile);
       });
@@ -434,6 +458,9 @@ class _ProfilePageState extends State<ProfilePage> {
       // local tokens below so the user is never trapped in a stale session.
       await TokenStorage.clearSession();
     }
+    if (Get.isRegistered<FavoritesController>()) {
+      await Get.find<FavoritesController>().resetForAccountChange();
+    }
 
     if (!mounted) return;
 
@@ -491,7 +518,7 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
         ],
       ),
-      body: RefreshIndicator(
+      body: _offline ? NoInternetView(onRetry: _loadProfile) : RefreshIndicator(
         onRefresh: _loadProfile,
         child: ListView(
           physics:

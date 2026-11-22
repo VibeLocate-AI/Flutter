@@ -13,113 +13,23 @@ class MyPropertiesController extends GetxController {
   final selectedTypeId = RxnInt();
   bool hasLoaded = false;
 
-  Future<void> initialize() async {
-    // Show a newly-added property immediately from local cache while the
-    // Laravel endpoint catches up.
-    await _restoreCache();
-    await reload();
-  }
-
-  Future<void> _restoreCache() async {
-    try {
-      final cached = await MyPropertiesStorage.getCachedProperties();
-      if (cached.isEmpty) return;
-
-      final restored = <PropertyModel>[];
-      for (final map in cached) {
-        try {
-          final property = PropertyModel.fromJson(map);
-          if (property.id > 0 || property.localPendingSync) restored.add(property);
-        } catch (_) {}
-      }
-
-      if (restored.isNotEmpty) {
-        properties.assignAll(restored);
-        hasLoaded = true;
-      }
-    } catch (_) {}
-  }
+  Future<void> initialize() => reload();
 
   Future<void> reload() async {
-    if (properties.isEmpty) {
-      isLoading.value = true;
-    }
+    isLoading.value = true;
     error.value = null;
-
     try {
-      // Restore cache again before every reload so a property added in the
-      // previous screen is never lost during the network request.
-      final cachedMaps = await MyPropertiesStorage.getCachedProperties();
-      final merged = <int, PropertyModel>{};
-
-      for (final map in cachedMaps) {
-        try {
-          final property = PropertyModel.fromJson(map);
-          if (property.id != 0) merged[property.id] = property;
-        } catch (_) {}
-      }
-
-      // Keep any optimistic record already painted by Add Property while
-      // Laravel catches up. These temporary records use id <= 0 and must not
-      // disappear just because the collection endpoint is eventually
-      // consistent. Positive IDs are reconciled with the server below.
-      final localPending = properties
-          .where((item) => item.id <= 0 || item.localPendingSync)
-          .toList(growable: true);
-
       final result = await PropertiesDependencies.loadMyProperties();
-
-      // /api/my-properties is the backend source of truth. It should return
-      // every property owned by the authenticated user, including pending,
-      // approved and rejected records.
-      for (final item in result) {
-        if (item.id <= 0) continue;
-
-        // Once the API returns the real ID, reconcile a previously cached
-        // temporary row using title + price so the user does not see duplicates.
-        final matchingTemporary = localPending.where((local) {
-          if (!local.localPendingSync || local.id >= 0) return false;
-          final sameTitle = local.displayTitle.trim().toLowerCase() ==
-              item.displayTitle.trim().toLowerCase();
-          final samePrice = (local.price - item.price).abs() < 0.01;
-          return sameTitle && samePrice;
-        }).toList(growable: false);
-        for (final local in matchingTemporary) {
-          localPending.removeWhere((candidate) => candidate.id == local.id);
-          await MyPropertiesStorage.removeCachedProperty(local.id);
-        }
-        merged[item.id] = item;
-      }
-
-      // Keep temporary local rows first, then reconcile all server/cache rows
-      // by ID so pending properties are never duplicated.
-      final orderedById = <int, PropertyModel>{};
-      for (final item in localPending) {
-        orderedById[item.id] = item;
-      }
-      for (final item in merged.values) {
-        orderedById[item.id] = item;
-      }
-      final ordered = orderedById.values.toList(growable: false);
-      properties.assignAll(ordered);
-
-      // Persist the latest backend representation so the next open is
-      // instant and keeps the same approval status.
-      for (final item in ordered) {
-        await MyPropertiesStorage.cacheProperty(_propertyToCache(item));
-      }
-
+      // The backend alone decides approval_status and which properties exist.
+      properties.assignAll(result.where((item) => item.id > 0));
       hasLoaded = true;
     } catch (e) {
-      // Do not replace a valid cached list with an error screen.
-      if (properties.isEmpty) {
-        error.value = e.toString().replaceFirst('Exception: ', '');
-      }
+      properties.clear();
+      error.value = e.toString().replaceFirst('Exception: ', '');
     } finally {
       isLoading.value = false;
     }
   }
-
 
   Map<String, dynamic> _propertyToCache(PropertyModel property) {
     final map = <String, dynamic>{

@@ -6,6 +6,8 @@ import '../../data/models/two_factor_model.dart';
 import '../../localization/security_strings.dart';
 import '../../security_dependencies.dart';
 import '../../../../core/storage/token_storage.dart';
+import '../../../../core/errors/exceptions.dart';
+import '../../../../core/widgets/no_internet_view.dart';
 
 class TwoFactorPage extends StatefulWidget {
   const TwoFactorPage({super.key});
@@ -18,6 +20,8 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
   TwoFactorModel? _status;
   bool _loading = true;
   bool _busy = false;
+  bool _offline = false;
+  String? _loadError;
   String? _secret;
   String? _otpauthUrl;
   final _codeController = TextEditingController();
@@ -35,6 +39,7 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
   }
 
   Future<void> _load() async {
+    setState(() { _loading = true; _loadError = null; _offline = false; });
     try {
       final status = await SecurityDependencies.getTwoFactor();
       if (!mounted) return;
@@ -42,10 +47,12 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
         _status = status;
         _loading = false;
       });
+    } on NetworkException catch (error) {
+      if (!mounted) return;
+      setState(() { _loading = false; _offline = true; _loadError = error.message; });
     } catch (error) {
       if (!mounted) return;
-      setState(() => _loading = false);
-      _message(error.toString().replaceFirst('Exception: ', ''));
+      setState(() { _loading = false; _loadError = error.toString().replaceFirst('Exception: ', ''); });
     }
   }
 
@@ -106,8 +113,15 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
     try {
       await SecurityDependencies.verifyTwoFactor(code);
       if (!mounted) return;
-      _codeController.clear();
       await _load();
+      if (!mounted) return;
+      if (_status?.isEnabled != true) {
+        _message('The server has not confirmed two-factor activation. Please check the code and try again.');
+        return;
+      }
+      _codeController.clear();
+      _secret = null;
+      _otpauthUrl = null;
       _message(SecurityStrings.enabledMessage);
     } catch (error) {
       if (mounted) {
@@ -156,6 +170,17 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
       );
     }
 
+    if (_offline) return Scaffold(
+      appBar: AppBar(title: Text(SecurityStrings.twoFactor)),
+      body: NoInternetView(onRetry: _load),
+    );
+    if (_loadError != null) return Scaffold(
+      appBar: AppBar(title: Text(SecurityStrings.twoFactor)),
+      body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(_loadError!, textAlign: TextAlign.center),
+        TextButton(onPressed: _load, child: const Text('Retry')),
+      ])),
+    );
     final enabled = _status?.isEnabled == true;
     final theme = Theme.of(context);
     final hasSetup = _secret?.isNotEmpty == true || _otpauthUrl?.isNotEmpty == true;

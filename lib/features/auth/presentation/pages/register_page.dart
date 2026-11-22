@@ -249,7 +249,7 @@ class _RegisterPageState extends State<RegisterPage> {
     _countryController.text.trim();
 
     final email =
-    _emailController.text.trim();
+    _emailController.text.trim().toLowerCase();
 
     final phone =
         '+${_selectedCountry.phoneCode}'
@@ -360,41 +360,16 @@ class _RegisterPageState extends State<RegisterPage> {
         );
       }
 
-      // Explicitly request the verification email after registration for
-      // both tenant and agent accounts. The supplied Postman contract exposes
-      // /api/resend-otp for this exact email-only action. Do not silently
-      // swallow a delivery failure: the user must know if the code could not
-      // be requested.
-      try {
-        await AuthDependencies.resendVerification(email: email);
-      } on ApiException catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)),
-        );
-        return;
-      } catch (e) {
-        debugPrint('REGISTER OTP RESEND ERROR: $e');
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not send the verification code. Please try again.'),
-          ),
-        );
-        return;
-      }
-
-      if (!mounted) {
-        return;
-      }
-
+      // Registration requests the initial verification OTP server-side.
+      // A second /resend-otp here generates duplicate emails/codes.
+      // The user can explicitly request a new code from VerificationPage.
+      if (!mounted) return;
       Navigator.pushNamed(
         context,
         AppRouter.verification,
         arguments: VerificationPageArgs(
           email: email,
-          purpose:
-          VerificationPurpose.emailVerification,
+          purpose: VerificationPurpose.emailVerification,
         ),
       );
     } on ValidationException catch (e) {
@@ -494,9 +469,6 @@ class _RegisterPageState extends State<RegisterPage> {
         'GOOGLE REGISTER ERROR: $e',
       );
 
-      debugPrint(
-        'GOOGLE REGISTER STACK TRACE: $stackTrace',
-      );
 
       if (!mounted) {
         return;
@@ -505,7 +477,7 @@ class _RegisterPageState extends State<RegisterPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Google Register Error: $e',
+            'تعذّر التسجيل بواسطة Google. حاول مرة أخرى. / Google sign-up failed. Please try again.',
           ),
           duration:
           const Duration(seconds: 8),

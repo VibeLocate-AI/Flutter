@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -110,7 +111,7 @@ class ProfileRemoteDataSourceImpl
       );
 
       final streamedResponse =
-      await request.send();
+      await request.send().timeout(const Duration(seconds: 45));
 
       final response =
       await http.Response.fromStream(
@@ -121,17 +122,17 @@ class ProfileRemoteDataSourceImpl
     } on ApiException {
       rethrow;
     } on TimeoutException {
-      throw const NetworkException(
-        'Request timed out. Please try again.',
+      throw const ServerException(
+        'The profile server did not respond in time. Please try again.',
       );
+    } on SocketException {
+      throw const NetworkException('No internet connection. Please check your network.');
     } on http.ClientException catch (error) {
       throw NetworkException(
         error.message,
       );
     } catch (error) {
-      throw NetworkException(
-        error.toString(),
-      );
+      throw ServerException(error.toString());
     }
   }
 

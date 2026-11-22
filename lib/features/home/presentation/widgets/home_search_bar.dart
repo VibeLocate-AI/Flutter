@@ -11,6 +11,8 @@ class HomeSearchBar extends StatelessWidget {
     this.onSubmitted,
     this.onSearch,
     this.isLoading = false,
+    this.isSearching = false,
+    this.onCancel,
   });
 
   final TextEditingController? controller;
@@ -18,6 +20,8 @@ class HomeSearchBar extends StatelessWidget {
   final ValueChanged<String>? onSubmitted;
   final VoidCallback? onSearch;
   final bool isLoading;
+  final bool isSearching;
+  final VoidCallback? onCancel;
 
   @override
   Widget build(BuildContext context) {
@@ -71,30 +75,14 @@ class HomeSearchBar extends StatelessWidget {
               borderRadius: BorderRadius.circular(13),
               child: InkWell(
                 borderRadius: BorderRadius.circular(13),
-                onTap: isLoading ? null : onSearch,
+                onTap: isSearching ? onCancel : onSearch,
                 child: SizedBox(
                   width: buttonSize,
                   height: buttonSize,
-                  child: Center(
-                    child: isLoading
-                        ? SizedBox(
-                      width: 19,
-                      height: 19,
-                      child:
-                      CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: theme
-                            .colorScheme
-                            .onPrimary,
-                      ),
-                    )
-                        : Icon(
-                      Icons.search_rounded,
-                      size: 21,
-                      color: theme
-                          .colorScheme
-                          .onPrimary,
-                    ),
+                  child: Icon(
+                    isSearching ? Icons.close_rounded : Icons.search_rounded,
+                    size: 23,
+                    color: theme.colorScheme.onPrimary,
                   ),
                 ),
               ),

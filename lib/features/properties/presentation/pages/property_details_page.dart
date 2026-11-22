@@ -15,6 +15,7 @@ import '../../../home/data/models/property_model.dart';
 import '../../../home/data/models/property_review_model.dart';
 import '../../../reviews/reviews_dependencies.dart';
 import '../../localization/property_strings.dart';
+import '../widgets/property_insights_sections.dart';
 
 class PropertyDetailsPage extends StatefulWidget {
   const PropertyDetailsPage({
@@ -129,30 +130,22 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
     setState(() => _reviewLoading = true);
 
     try {
-      // The current Laravel ReviewController uses POST for both create
-      // and update. If the user already has a review, store() updates it.
-      final result = await ReviewsDependencies.saveReview(
-        propertyId: property.id,
-        rating: _selectedRating,
-        review: text.isEmpty ? null : text,
-      );
+      final existingReview = _editingReview || _myReview != null ||
+          property.reviewItems.any((review) => review.isMine);
+      final result = existingReview
+          ? await ReviewsDependencies.updateReview(
+              propertyId: property.id,
+              rating: _selectedRating,
+              review: text,
+            )
+          : await ReviewsDependencies.saveReview(
+              propertyId: property.id,
+              rating: _selectedRating,
+              review: text,
+            );
 
-      final userId = await TokenStorage.getUserId();
-
+      // The server is the source of truth; never invent a negative review id.
       if (!mounted) return;
-
-      _myReview = PropertyReviewModel(
-        id: _myReview?.id ?? -DateTime.now().millisecondsSinceEpoch,
-        userId: userId,
-        rating: _selectedRating,
-        comment: text,
-        authorName: authorName,
-        createdAt: DateTime.now().toIso8601String().split('T').first,
-        isMine: true,
-        canEdit: true,
-        canDelete: true,
-      );
-
       _reviewController.clear();
 
       setState(() {
@@ -239,7 +232,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
       final errorText = (_error ?? '').toLowerCase();
       final networkError = errorText.contains('internet') ||
           errorText.contains('connection') ||
-          errorText.contains('timed out') ||
+          errorText.contains('network unavailable') ||
           errorText.contains('socket') ||
           errorText.contains('failed host lookup');
 
@@ -302,6 +295,8 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
                   ),
                   const SizedBox(height: 16),
                   _buildStats(context, property),
+                  const SizedBox(height: 26),
+                  PropertyInsightsSection(property: property),
                   if (_hasExtraDetails(property)) ...[
                     const SizedBox(height: 26),
                     _sectionTitle(context, localization.translate('property_details_more')),
@@ -367,7 +362,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
     final phone = (property.primaryAction?['phone'] ??
             source['phone'] ?? source['phone_number'] ??
             property.primaryAction?['phone_number'] ??
-            '+971501234567')
+            '')
         .toString()
         .trim();
     final whatsapp = (property.primaryAction?['whatsapp'] ?? source['whatsapp'] ?? phone)

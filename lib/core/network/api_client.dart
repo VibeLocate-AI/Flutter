@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -11,7 +12,7 @@ import '../storage/token_storage.dart';
 class ApiClient {
   ApiClient._();
 
-  static const Duration _timeout = Duration(seconds: 15);
+  static const Duration _timeout = Duration(seconds: 45);
 
   static Future<bool>? _refreshing;
 
@@ -82,6 +83,7 @@ class ApiClient {
         ),
         body: body == null ? null : jsonEncode(body),
       ),
+      authenticated: authenticated,
     );
   }
 
@@ -100,6 +102,7 @@ class ApiClient {
           authenticated: authenticated,
         ),
       ),
+      authenticated: authenticated,
     );
   }
 
@@ -116,6 +119,7 @@ class ApiClient {
         ),
         body: body == null ? null : jsonEncode(body),
       ),
+      authenticated: authenticated,
     );
   }
 
@@ -132,18 +136,20 @@ class ApiClient {
         ),
         body: body == null ? null : jsonEncode(body),
       ),
+      authenticated: authenticated,
     );
   }
 
   static Future<Map<String, dynamic>> _send(
-      Future<http.Response> Function() request,
-      ) async {
+      Future<http.Response> Function() request, {
+      bool authenticated = false,
+      }) async {
     try {
       var response = await request().timeout(
         _timeout,
       );
 
-      if (response.statusCode == 401) {
+      if (authenticated && response.statusCode == 401) {
         final refreshed =
         await _refreshOnce();
 
@@ -156,9 +162,11 @@ class ApiClient {
 
       return _handleResponse(response);
     } on TimeoutException {
-      throw const NetworkException(
-        'Request timed out. Please try again.',
+      throw const ServerException(
+        'The server did not respond in time. Please try again.',
       );
+    } on SocketException {
+      throw const NetworkException('No internet connection. Please check your network.');
     } on http.ClientException catch (error) {
       throw NetworkException(error.message);
     }
@@ -314,13 +322,35 @@ class ApiClient {
 
     if (response.statusCode >= 200 &&
         response.statusCode < 300) {
+      if (data['success'] == false || data['status'] == 'error') {
+        throw ApiException((data['message'] ?? 'The operation was not completed.').toString(),
+            statusCode: response.statusCode);
+      }
       return data;
     }
 
-    final message =
-        data['message']?.toString() ??
-            data['error']?.toString() ??
-            'Something went wrong.';
+    final errors = data['errors'];
+    String? firstValidationError;
+    if (errors is Map) {
+      for (final value in errors.values) {
+        if (value is List && value.isNotEmpty) {
+          firstValidationError = value.first.toString();
+          break;
+        }
+        if (value is String && value.isNotEmpty) {
+          firstValidationError = value;
+          break;
+        }
+      }
+    }
+    final message = (data['message']?.toString().trim().isNotEmpty == true
+            ? data['message'].toString()
+            : null) ??
+        firstValidationError ??
+        (data['error'] is String ? data['error'] as String : null) ??
+        (response.statusCode >= 500
+            ? 'The service is temporarily unavailable. Please try again.'
+            : 'The request could not be completed.');
 
     if (response.statusCode == 401) {
       throw UnauthorizedException(message);

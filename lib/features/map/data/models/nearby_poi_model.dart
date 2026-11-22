@@ -10,6 +10,7 @@ class NearbyPoiModel {
     required this.longitude,
     required this.icon,
     this.nameAr,
+    this.distanceMeters,
   });
 
   final int id;
@@ -20,6 +21,7 @@ class NearbyPoiModel {
   final double longitude;
   final String icon;
   final String? nameAr;
+  final double? distanceMeters;
 
   String get displayName {
     if (LocaleManager.instance.isArabic && nameAr != null && nameAr!.trim().isNotEmpty) {
@@ -39,6 +41,7 @@ class NearbyPoiModel {
       latitude: _double(json['latitude']),
       longitude: _double(json['longitude']),
       icon: (json['icon'] ?? '📍').toString(),
+      distanceMeters: _double(json['distance_meters']),
     );
   }
 
