@@ -43,7 +43,14 @@ class SettingsPage extends StatelessWidget {
                     ListTile(
                       leading: const Icon(Icons.language_rounded),
                       title: Text(l10n.translate('language')),
-                      subtitle: Text(LocaleManager.instance.isArabic ? l10n.translate('arabic') : l10n.translate('english')),
+                      subtitle: Row(
+                        children: [
+                          Text(LocaleManager.instance.isArabic ? '🇵🇸' : '🇬🇧'),
+                          const SizedBox(width: 6),
+                          Flexible(child: Text(LocaleManager.instance.isArabic
+                              ? l10n.translate('arabic') : l10n.translate('english'))),
+                        ],
+                      ),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => _showLanguageSheet(context),
                     ),

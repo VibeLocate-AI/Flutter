@@ -130,10 +130,7 @@ class NotificationsRemoteDataSourceImpl
 
   @override
   Future<void> markAllAsRead() async {
-    final result = await getNotifications();
-    for (final item in result.items.where((item) => !item.isRead)) {
-      await markAsRead(item.id);
-    }
+    await ApiClient.put(ApiEndpoints.notificationsReadAll, authenticated: true);
   }
 
   @override

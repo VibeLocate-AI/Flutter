@@ -48,12 +48,14 @@ class _NotificationsPageState extends State<NotificationsPage> {
     } on NetworkException catch (error) {
       if (!mounted) return;
       setState(() { _loading = false; _offline = true; _error = error.message; });
+      if (_items.isNotEmpty) _message(error.message);
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = error.toString().replaceFirst('Exception: ', '');
       });
+      if (_items.isNotEmpty) _message(_error!);
     }
   }
 
@@ -136,6 +138,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
   }
 
   Future<void> _delete(NotificationModel item) async {
+    if (_working) return;
+    setState(() => _working = true);
     try {
       await NotificationsDependencies.delete(item.id);
       if (!mounted) return;
@@ -147,6 +151,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
       _refreshBadge();
     } catch (error) {
       if (mounted) _message(error.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _working = false);
     }
   }
 
@@ -186,7 +192,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
         actions: [
           TextButton(
             onPressed: _working ? null : _markAllRead,
-            child: Text(localization.translate('mark_all_read')),
+            child: _working
+                ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : Text(localization.translate('mark_all_read')),
           ),
         ],
       ),
@@ -194,7 +202,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
         onRefresh: _load,
         child: _loading
             ? const Center(child: CircularProgressIndicator())
-            : _error != null
+            : _error != null && _items.isEmpty
                 ? (_offline ? ListView(children: [SizedBox(
                     height: MediaQuery.sizeOf(context).height * .7,
                     child: NoInternetView(onRetry: _load))])
@@ -211,8 +219,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           final item = _items[index];
                           return Dismissible(
                             key: ValueKey(item.id),
-                            direction: DismissDirection.endToStart,
-                            onDismissed: (_) => _delete(item),
+                            direction: _working ? DismissDirection.none : DismissDirection.endToStart,
+                            confirmDismiss: (_) async {
+                              await _delete(item);
+                              return false;
+                            },
                             background: Container(
                               alignment: AlignmentDirectional.centerEnd,
                               padding: const EdgeInsetsDirectional.only(end: 22),

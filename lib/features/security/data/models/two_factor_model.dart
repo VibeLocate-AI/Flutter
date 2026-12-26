@@ -24,12 +24,10 @@ class TwoFactorModel {
         status['two_factor_confirmed_at'])?.toString();
     final pendingFlag = status['pending'] == true ||
         status['is_pending'] == true || status['confirmed'] == false;
-    final hasVerificationTimestamp = status.containsKey('verified_at') ||
-        status.containsKey('confirmed_at') || status.containsKey('two_factor_confirmed_at');
     return TwoFactorModel(
       method: (status['method'] ?? status['type'])?.toString(),
       isEnabled: enabledFlag && !pendingFlag &&
-          (!hasVerificationTimestamp || (verified?.trim().isNotEmpty == true)),
+          verified?.trim().isNotEmpty == true,
       verifiedAt: verified,
     );
   }

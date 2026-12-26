@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../../../app/navigation/app_bar_actions.dart';
+import '../../../assistant/presentation/property_assistant_page.dart';
 
 import '../../../../core/localization/localization.dart';
 import '../../../../core/theme/app_text_styles.dart';
@@ -115,6 +116,15 @@ class HomeHeader extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
+        IconButton(
+          tooltip: Localizations.localeOf(context).languageCode == 'ar'
+              ? 'المساعد العقاري'
+              : 'Property assistant',
+          icon: const Icon(Icons.chat_bubble_outline_rounded),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const PropertyAssistantPage()),
+          ),
+        ),
         const AgentAppBarAction(showOnHome: true),
         const SizedBox(width: 4),
         Material(

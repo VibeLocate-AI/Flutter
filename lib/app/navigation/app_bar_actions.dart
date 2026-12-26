@@ -3,7 +3,6 @@ import 'package:get/get.dart';
 
 import '../../core/localization/localization.dart';
 import '../../core/auth/auth_role.dart';
-import '../../core/storage/token_storage.dart';
 import '../../features/agent/presentation/pages/agent_center_page.dart';
 import '../../features/notifications/notifications_dependencies.dart';
 
@@ -23,10 +22,10 @@ class AgentAppBarAction extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    return FutureBuilder<String?>(
-      future: TokenStorage.getRole(),
+    return FutureBuilder<bool>(
+      future: AuthRole.hasAgentSession(),
       builder: (context, snapshot) {
-        if (!snapshot.hasData || !AuthRole.isAgent(snapshot.data)) {
+        if (snapshot.data != true) {
           return const SizedBox.shrink();
         }
 

@@ -1,12 +1,7 @@
-import 'dart:async';
-import 'dart:convert';
-
 import 'package:http/http.dart' as http;
 
 import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/network/api_client.dart';
-import '../../../../core/errors/exceptions.dart';
-import '../../../../core/storage/token_storage.dart';
 import '../../../../core/localization/locale_manager.dart';
 import '../models/create_property_request.dart';
 
@@ -29,7 +24,24 @@ class PropertiesRemoteDataSourceImpl
   const PropertiesRemoteDataSourceImpl();
 
   @override
-  Future<Map<String, dynamic>> getProperties() async {
+  Future<Map<String, dynamic>> getProperties() => _loadProperties();
+
+  Future<({List<Map<String, dynamic>> items, bool hasMore})> getCatalogPage(int page, {int? categoryId, int? typeId}) async {
+    const pageSize = 25;
+    final response = await _get(ApiEndpoints.properties, queryParameters: {
+      'lang': LocaleManager.instance.languageCode,
+      'per_page': pageSize,
+      if (categoryId != null) 'category_id': categoryId,
+      if (typeId != null) 'type_id': typeId,
+      'page': page,
+    });
+    final items = _extractPropertyList(response);
+    final pagination = _pagination(response);
+    final lastPage = _toInt(pagination?['last_page'] ?? pagination?['total_pages']);
+    return (items: items, hasMore: lastPage > 0 ? page < lastPage : items.length >= pageSize);
+  }
+
+  Future<Map<String, dynamic>> _loadProperties() async {
     final language = LocaleManager.instance.languageCode;
     final collected = <Map<String, dynamic>>[];
     final seenIds = <int>{};
@@ -63,7 +75,7 @@ class PropertiesRemoteDataSourceImpl
       lastPage = _toInt(pagination?['total_pages']);
     }
 
-    if (lastPage <= 1 && collected.length >= 100) {
+    if (lastPage <= 0 && collected.length >= 100) {
       lastPage = 50;
     }
 
@@ -274,31 +286,7 @@ class PropertiesRemoteDataSourceImpl
   Future<Map<String, dynamic>> createProperty(
       CreatePropertyRequest request,
       ) async {
-    try {
-      final token =
-      await TokenStorage.getAccessToken();
-
-      if (token == null || token.isEmpty) {
-        throw const UnauthorizedException(
-          'Authentication token is missing.',
-        );
-      }
-
-      final multipartRequest =
-      http.MultipartRequest(
-        'POST',
-        Uri.parse(
-          '${ApiEndpoints.baseUrl}'
-              '${ApiEndpoints.properties}',
-        ),
-      );
-
-      multipartRequest.headers.addAll({
-        'Accept': 'application/json',
-        'Authorization':
-        'Bearer $token',
-      });
-
+    return ApiClient.multipart(ApiEndpoints.properties, (multipartRequest) async {
       multipartRequest.fields['title'] =
           request.title;
 
@@ -377,11 +365,8 @@ class PropertiesRemoteDataSourceImpl
             request.buildingName!.trim();
       }
 
-      for (final featureId
-      in request.featureIds) {
-        multipartRequest.fields[
-        'features[]'] =
-            featureId.toString();
+      for (final (index, featureId) in request.featureIds.indexed) {
+        multipartRequest.fields['features[$index]'] = featureId.toString();
       }
 
       if (request.coverImagePath != null &&
@@ -410,33 +395,7 @@ class PropertiesRemoteDataSourceImpl
         );
       }
 
-      final streamedResponse =
-      await multipartRequest.send().timeout(
-        const Duration(
-          seconds: 60,
-        ),
-      );
-
-      final response =
-      await http.Response.fromStream(
-        streamedResponse,
-      );
-
-      return _decodeResponse(
-        response,
-      );
-    } on ApiException {
-      rethrow;
-    } on TimeoutException {
-      throw const NetworkException(
-        'Request timed out. Please try again.',
-      );
-    } on http.ClientException catch (
-    error) {
-      throw NetworkException(
-        error.message,
-      );
-    }
+    });
   }
 
   Future<Map<String, dynamic>> _get(
@@ -450,64 +409,4 @@ class PropertiesRemoteDataSourceImpl
     );
   }
 
-  Map<String, dynamic> _decodeResponse(
-      http.Response response,
-      ) {
-    Map<String, dynamic> data =
-    <String, dynamic>{};
-
-    if (response.body.isNotEmpty) {
-      try {
-        final decoded =
-        jsonDecode(response.body);
-
-        if (decoded
-        is Map<String, dynamic>) {
-          data = decoded;
-        }
-      } catch (_) {
-        throw const ServerException(
-          'Invalid response from server.',
-        );
-      }
-    }
-
-    if (response.statusCode >= 200 &&
-        response.statusCode < 300) {
-      return data;
-    }
-
-    final message =
-        data['message']?.toString() ??
-            data['error']?.toString() ??
-            'Something went wrong.';
-
-    if (response.statusCode == 401) {
-      throw UnauthorizedException(
-        message,
-      );
-    }
-
-    if (response.statusCode == 422) {
-      throw ValidationException(
-        message,
-        errors: data['errors'],
-      );
-    }
-
-    if (response.statusCode >= 400 &&
-        response.statusCode < 500) {
-      throw ApiException(
-        message,
-        statusCode:
-        response.statusCode,
-      );
-    }
-
-    throw ServerException(
-      message,
-      statusCode:
-      response.statusCode,
-    );
-  }
 }

@@ -3,7 +3,8 @@ import 'package:get/get.dart';
 import '../../features/home/data/models/property_model.dart';
 import '../../features/home/presentation/widgets/property_filter_sheet.dart';
 import '../../features/properties/properties_dependencies.dart';
-import '../storage/my_properties_storage.dart';
+import '../errors/exceptions.dart';
+import '../storage/token_storage.dart';
 
 class MyPropertiesController extends GetxController {
   final properties = <PropertyModel>[].obs;
@@ -12,103 +13,37 @@ class MyPropertiesController extends GetxController {
   final filters = const PropertyFilterValues().obs;
   final selectedTypeId = RxnInt();
   bool hasLoaded = false;
+  final offline = false.obs;
+  int? _userId;
+  int _loadGeneration = 0;
 
   Future<void> initialize() => reload();
 
   Future<void> reload() async {
+    final generation = ++_loadGeneration;
+    final userId = await TokenStorage.getUserId();
+    if (generation != _loadGeneration) return;
+    if (_userId != userId || userId == null) {
+      properties.clear();
+      hasLoaded = false;
+      _userId = userId;
+    }
     isLoading.value = true;
+    offline.value = false;
     error.value = null;
     try {
       final result = await PropertiesDependencies.loadMyProperties();
       // The backend alone decides approval_status and which properties exist.
+      if (generation != _loadGeneration) return;
       properties.assignAll(result.where((item) => item.id > 0));
       hasLoaded = true;
     } catch (e) {
-      properties.clear();
+      if (generation != _loadGeneration) return;
+      offline.value = e is NetworkException;
       error.value = e.toString().replaceFirst('Exception: ', '');
     } finally {
-      isLoading.value = false;
+      if (generation == _loadGeneration) isLoading.value = false;
     }
-  }
-
-  Map<String, dynamic> _propertyToCache(PropertyModel property) {
-    final map = <String, dynamic>{
-      'id': property.id,
-      'type_id': property.typeId,
-      'category_id': property.categoryId,
-      'status_id': property.statusId,
-      'approval_status': property.approvalStatus,
-      'local_pending_sync': property.localPendingSync,
-      'is_featured': property.isFeatured,
-      'title': property.title,
-      'slug': property.slug,
-      'description': property.description,
-      'title_en': property.titleEn,
-      'title_ar': property.titleAr,
-      'description_en': property.descriptionEn,
-      'description_ar': property.descriptionAr,
-      'price': property.price,
-      'currency': property.currency,
-      'rent_frequency': property.rentFrequency,
-      'area_sqft': property.areaSqft,
-      'bedrooms': property.bedrooms,
-      'bathrooms': property.bathrooms,
-      'is_furnished': property.isFurnished,
-      'property_condition': property.propertyCondition,
-      'listing_type': property.listingType,
-      'action_type': property.actionType,
-      'virtual_tour_url': property.virtualTourUrl,
-      'floor_number': property.floorNumber,
-      'total_floors': property.totalFloors,
-      'year_built': property.yearBuilt,
-      'availability_date': property.availabilityDate,
-      'listing_date': property.listingDate,
-      'is_favorite': property.isFavorite,
-    };
-
-    if (property.owner != null) map['owner'] = property.owner;
-    if (property.agency != null) map['agency'] = property.agency;
-
-    if (property.location != null) {
-      map['location'] = {
-        'id': property.location!.id,
-        'property_id': property.location!.propertyId,
-        'address_line_1': property.location!.addressLine1,
-        'address_line_2': property.location!.addressLine2,
-        'building_name': property.location!.buildingName,
-        'latitude': property.location!.latitude,
-        'longitude': property.location!.longitude,
-        'neighborhood_id': property.location!.neighborhoodId,
-        'street_id': property.location!.streetId,
-        'neighborhood_name': property.location!.neighborhoodName,
-        'neighborhood_en': property.location!.neighborhoodEn,
-        'neighborhood_ar': property.location!.neighborhoodAr,
-      };
-    }
-
-    if (property.primaryImage != null) {
-      map['primary_image'] = {
-        'id': property.primaryImage!.id,
-        'property_id': property.primaryImage!.propertyId,
-        'image_url': property.primaryImage!.imageUrl,
-        'is_primary': property.primaryImage!.isPrimary,
-        'display_order': property.primaryImage!.displayOrder,
-      };
-    }
-
-    map['images'] = property.images
-        .map(
-          (image) => {
-            'id': image.id,
-            'property_id': image.propertyId,
-            'image_url': image.imageUrl,
-            'is_primary': image.isPrimary,
-            'display_order': image.displayOrder,
-          },
-        )
-        .toList();
-
-    return map;
   }
 
   void setFilters(PropertyFilterValues value) => filters.value = value;

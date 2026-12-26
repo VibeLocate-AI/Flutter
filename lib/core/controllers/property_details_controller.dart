@@ -62,6 +62,10 @@ class PropertyDetailsController extends GetxController {
     cache.refresh();
   }
 
+  void seedProperty(PropertyModel value) {
+    if (value.id > 0 && !cache.containsKey(value.id)) cache[value.id] = value;
+  }
+
   void setProperty(PropertyModel value) {
     cache[value.id] = value;
     cache.refresh();

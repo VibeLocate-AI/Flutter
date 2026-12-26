@@ -1,3 +1,5 @@
+import 'package:image_picker/image_picker.dart';
+
 import '../../data/models/profile_model.dart';
 import '../repositories/profile_repository.dart';
 
@@ -84,10 +86,10 @@ class UploadAvatar {
   final ProfileRepository repository;
 
   Future<ProfileModel> call(
-      String filePath,
+      XFile image,
       ) {
     return repository.uploadAvatar(
-      filePath,
+      image,
     );
   }
 }

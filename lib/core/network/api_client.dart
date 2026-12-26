@@ -74,7 +74,24 @@ class ApiClient {
       String endpoint, {
         Map<String, dynamic>? body,
         bool authenticated = false,
+        Duration timeout = _timeout,
+        Future<void>? abortTrigger,
       }) async {
+    if (abortTrigger != null) {
+      return _send(() async {
+        final client = http.Client();
+        try {
+          final request = http.AbortableRequest(
+            'POST', _buildUri(endpoint), abortTrigger: abortTrigger,
+          );
+          request.headers.addAll(await _headers(authenticated: authenticated));
+          if (body != null) request.body = jsonEncode(body);
+          return await http.Response.fromStream(await client.send(request));
+        } finally {
+          client.close();
+        }
+      }, authenticated: authenticated, timeout: timeout);
+    }
     return _send(
           () async => http.post(
         _buildUri(endpoint),
@@ -84,6 +101,7 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       authenticated: authenticated,
+      timeout: timeout,
     );
   }
 
@@ -140,37 +158,88 @@ class ApiClient {
     );
   }
 
+  static Future<Map<String, dynamic>> multipart(
+    String endpoint,
+    Future<void> Function(http.MultipartRequest) populate,
+  ) {
+    return _send(() async {
+      final request = http.MultipartRequest('POST', _buildUri(endpoint));
+      request.headers.addAll(await _headers(authenticated: true));
+      request.headers.remove('Content-Type');
+      await populate(request);
+      return http.Response.fromStream(await request.send());
+    }, authenticated: true, timeout: const Duration(seconds: 90));
+  }
+
   static Future<Map<String, dynamic>> _send(
-      Future<http.Response> Function() request, {
-      bool authenticated = false,
-      }) async {
+    Future<http.Response> Function() request, {
+    bool authenticated = false,
+    Duration timeout = _timeout,
+  }) async {
+    final arabic = LocaleManager.instance.isArabic;
     try {
-      var response = await request().timeout(
-        _timeout,
-      );
-
-      if (authenticated && response.statusCode == 401) {
-        final refreshed =
-        await _refreshOnce();
-
-        if (refreshed) {
-          response = await request().timeout(
-            _timeout,
-          );
-        }
+      var response = await request().timeout(timeout);
+      if (authenticated && _requiresRefresh(response) && await _refreshOnce()) {
+        response = await request().timeout(timeout);
       }
-
-      return _handleResponse(response);
+      return decodeResponse(response);
     } on TimeoutException {
-      throw const ServerException(
-        'The server did not respond in time. Please try again.',
-      );
-    } on SocketException {
-      throw const NetworkException('No internet connection. Please check your network.');
-    } on http.ClientException catch (error) {
-      throw NetworkException(error.message);
+      throw ServerException(arabic
+          ? 'استغرق الخادم وقتًا طويلًا للرد. حاول مرة أخرى.'
+          : 'The server did not respond in time. Please try again.');
+    } on http.RequestAbortedException {
+      rethrow;
+    } on SocketException catch (error) {
+      throw await _connectionError(arabic, error);
+    } on http.ClientException {
+      throw await _connectionError(arabic);
+    } on HandshakeException {
+      throw _unreachable(arabic);
     }
   }
+
+  static bool _requiresRefresh(http.Response response) =>
+      response.statusCode == 401 || _tokenFailure(response) != null;
+
+  static String? _tokenFailure(http.Response response) {
+    if (response.statusCode != 200) return null;
+    try {
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      if (data is! Map || data['success'] != false) return null;
+      final message = data['message'];
+      if (message == 'Access token required' ||
+          message == 'Invalid or expired token') {
+        return message as String;
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  static Future<ApiException> _connectionError(
+    bool arabic, [SocketException? error]
+  ) async {
+    var offline = const {50, 51, 100, 101, 10050, 10051}
+        .contains(error?.osError?.errorCode);
+    if (!offline) {
+      try {
+        offline = (await NetworkInterface.list()).isEmpty;
+      } catch (_) {
+        // Some platforms do not expose interface information.
+      }
+    }
+    if (offline) {
+      return NetworkException(arabic
+          ? 'لا يوجد اتصال بالإنترنت. تحقق من اتصالك.'
+          : 'No internet connection. Please check your network.');
+    }
+    return _unreachable(arabic);
+  }
+
+  static ServerException _unreachable(bool arabic) => ServerException(arabic
+      ? 'تعذّر الوصول إلى الخادم. حاول مرة أخرى.'
+      : 'Could not reach the server. Please try again.');
 
   static Future<bool> _refreshOnce() {
     final current = _refreshing;
@@ -214,7 +283,7 @@ class ApiClient {
         return false;
       }
 
-      final decoded = jsonDecode(response.body);
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map) {
         return false;
       }
@@ -300,23 +369,26 @@ class ApiClient {
     }
   }
 
-  static Map<String, dynamic> _handleResponse(
+  static Map<String, dynamic> decodeResponse(
       http.Response response,
       ) {
+    final tokenFailure = _tokenFailure(response);
+    if (tokenFailure != null) throw UnauthorizedException(tokenFailure);
+
     Map<String, dynamic> data = {};
 
-    if (response.body.isNotEmpty) {
+    if (response.bodyBytes.isNotEmpty) {
       try {
         final decoded =
-        jsonDecode(response.body);
+        jsonDecode(utf8.decode(response.bodyBytes));
 
         if (decoded is Map<String, dynamic>) {
           data = decoded;
         }
       } catch (_) {
-        throw const ServerException(
-          'Invalid response from server.',
-        );
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          throw const ServerException('Invalid response from server.');
+        }
       }
     }
 
@@ -343,11 +415,11 @@ class ApiClient {
         }
       }
     }
-    final message = (data['message']?.toString().trim().isNotEmpty == true
+    final message = firstValidationError ?? (data['message']?.toString().trim().isNotEmpty == true
             ? data['message'].toString()
             : null) ??
-        firstValidationError ??
         (data['error'] is String ? data['error'] as String : null) ??
+        (data['detail'] is String ? data['detail'] as String : null) ??
         (response.statusCode >= 500
             ? 'The service is temporarily unavailable. Please try again.'
             : 'The request could not be completed.');

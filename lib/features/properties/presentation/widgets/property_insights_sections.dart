@@ -1,19 +1,23 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../../../app/app_router.dart';
 import '../../../../core/controllers/map_controller_x.dart';
+import '../../../../core/constants/api_endpoints.dart';
+import '../../../../core/network/api_client.dart';
+import '../../../../core/errors/exceptions.dart';
 import '../../../../core/localization/locale_manager.dart';
 import '../../../home/data/models/property_model.dart';
 import '../../../map/data/models/map_location_model.dart';
 import '../../../map/data/models/nearby_poi_model.dart';
-import '../../../map/data/services/nearby_poi_service.dart';
 import '../../../map/map_dependencies.dart';
+import 'insights_map_coverage.dart';
 import '../../data/datasources/ai_vibe_report_service.dart';
 
-/// Shows only facts from this property's API details. It intentionally avoids
-/// inventing AI match percentages when no verified analysis response exists.
 class PropertyInsightsSection extends StatefulWidget {
   const PropertyInsightsSection({super.key, required this.property});
   final PropertyModel property;
@@ -30,8 +34,10 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
   List<_NearbyProperty> _nearbyProperties = const [];
   bool _requestedNearby = false;
   bool _loadingAi = false;
-  String? _aiError;
-  Map<String, dynamic>? _aiReport;
+  Object? _aiError;
+  Map<String, int>? _aiReport;
+  int _aiRequest = 0;
+  Map<String, double> _mappedDistances = const {};
 
   @override
   void initState() {
@@ -48,12 +54,7 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
   String _orDash(String? value) => value == null || value.trim().isEmpty ? (_ar ? 'غير متوفر' : 'Not available') : value.trim();
   String _number(double value) => value == value.roundToDouble() ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
 
-  int _completionScore(List<bool> fields) {
-    if (fields.isEmpty) return 0;
-    return ((fields.where((value) => value).length / fields.length) * 100).round();
-  }
-
-  Widget _scoreIndicator(BuildContext context, String label, int? score, Color color) {
+  Widget _scoreIndicator(BuildContext context, String label, int? score, Color color, {double? meters}) {
     final theme = Theme.of(context);
     final safeScore = score?.clamp(0, 100);
     return Expanded(
@@ -74,7 +75,7 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
                 fit: BoxFit.scaleDown,
                 child: Text(safeScore == null ? '—' : '$safeScore%', maxLines: 1,
                   style: theme.textTheme.labelLarge?.copyWith(
-                    fontWeight: FontWeight.w900, fontSize: 13,
+                    fontWeight: FontWeight.w900, fontSize: 18,
                     color: theme.colorScheme.onSurface, height: 1)),
               ),
             ),
@@ -84,75 +85,61 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
         Text(label, textAlign: TextAlign.center, maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w800, height: 1.2)),
+        if (meters != null)
+          Text(
+            meters < 1000
+                ? '${meters.round()} ${_ar ? 'م' : 'm'}'
+                : '${(meters / 1000).toStringAsFixed(1)} ${_ar ? 'كم' : 'km'}',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelSmall,
+          ),
+        if (safeScore == null && !_loadingAi)
+          Text(_ar ? 'بيانات غير كافية' : 'Insufficient data',
+            textAlign: TextAlign.center, style: theme.textTheme.labelSmall),
       ]),
     );
   }
 
+  List<String> _reviewTexts(PropertyModel property) {
+    return [
+      ...property.reviews,
+      ...property.reviewItems.map((review) => review.comment),
+    ].map((text) => text.trim()).where((text) => text.isNotEmpty).toSet().toList();
+  }
+
   Future<void> _loadAiReport() async {
+    final request = ++_aiRequest;
     final property = widget.property;
-    final lat = property.location?.latitude;
-    final lon = property.location?.longitude;
-    if (lat == null || lon == null || property.id <= 0 ||
-        !lat.isFinite || !lon.isFinite || lat.abs() > 90 ||
-        lon.abs() > 180 || (lat == 0 && lon == 0)) {
-      setState(() { _aiReport = null; _loadingAi = false;
-        _aiError = _ar ? 'لا توجد إحداثيات صالحة لتحليل العقار.' : 'Property coordinates are unavailable for AI analysis.'; });
-      return;
-    }
-    setState(() { _loadingAi = true; _aiError = null; _aiReport = null; });
+    final reviews = _reviewTexts(property);
+    final mapped = InsightsMapCoverage.forLocation(
+      property.location?.latitude,
+      property.location?.longitude,
+    );
+    final coverage = mapped.map((key, place) => MapEntry(key, place.score));
+    final distances = mapped.map((key, place) => MapEntry(key, place.meters));
+    setState(() {
+      _loadingAi = reviews.isNotEmpty;
+      _aiError = null;
+      _aiReport = coverage;
+      _mappedDistances = distances;
+    });
+    if (reviews.isEmpty) return;
+
     try {
-      final result = await AiVibeReportService.report(
-        propertyId: property.id, latitude: lat, longitude: lon,
-      );
-      if (!mounted || widget.property.id != property.id) return;
-      setState(() { _aiReport = result; _aiError = null; });
+      final scores = await AiVibeReportService.report(reviews);
+      if (!mounted || request != _aiRequest) return;
+      setState(() {
+        _aiReport = {...coverage, ...scores};
+        _mappedDistances = {
+          for (final entry in distances.entries)
+            if (!scores.containsKey(entry.key)) entry.key: entry.value,
+        };
+      });
     } catch (error) {
-      if (!mounted || widget.property.id != property.id) return;
-      setState(() { _aiReport = null; _aiError = error.toString(); });
+      if (mounted && request == _aiRequest) setState(() => _aiError = error);
     } finally {
-      if (mounted && widget.property.id == property.id) {
-        setState(() => _loadingAi = false);
-      }
+      if (mounted && request == _aiRequest) setState(() => _loadingAi = false);
     }
-  }
-
-  Map<String, dynamic> get _reportBody {
-    dynamic source = _aiReport;
-    for (var i = 0; i < 4 && source is Map; i++) {
-      final next = source['report'] ?? source['vibe_report'] ??
-          source['analysis'] ?? source['data'] ?? source['result'];
-      if (next is! Map) break;
-      source = next;
-    }
-    return source is Map
-        ? source.map((key, value) => MapEntry(key.toString(), value))
-        : const <String, dynamic>{};
-  }
-
-  int? _reportedScore(List<String> keys) {
-    final source = _reportBody;
-    for (final key in keys) {
-      dynamic value = source[key];
-      if (value is Map) {
-        value = value['score'] ?? value['percentage'] ?? value['value'];
-      }
-      final parsed = value is num ? value.toDouble() :
-          double.tryParse(value?.toString() ?? '');
-      if (parsed != null && parsed.isFinite && parsed >= 0 && parsed <= 100) {
-        return (parsed <= 1 ? parsed * 100 : parsed).round();
-      }
-    }
-    return null;
-  }
-
-  String? get _reportNarrative {
-    final source = _reportBody;
-    for (final key in const ['summary', 'insights', 'recommendation',
-      'description', 'analysis_text', 'vibe_summary']) {
-      final value = source[key];
-      if (value is String && value.trim().isNotEmpty) return value.trim();
-    }
-    return null;
   }
 
   Future<void> _loadNearby() async {
@@ -175,9 +162,17 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
     List<_NearbyProperty> nearbyProperties = const [];
     String? poiError;
     try {
-      // The map uses this exact same service/cache, so the amenity records and
-      // distance calculations match the map's nearby POI markers.
-      pois = await NearbyPoiService.instance.nearby(lat, lon, radiusKm: 3.0, limit: 12);
+      final response = await ApiClient.get(
+        ApiEndpoints.nearbyProperties(widget.property.id),
+        authenticated: true,
+        queryParameters: {'radius_km': 3},
+      );
+      final groups = response['nearby'];
+      if (groups is Map) {
+        pois = groups.values.whereType<List>().expand((items) => items)
+            .whereType<Map<String, dynamic>>().map(NearbyPoiModel.fromJson)
+            .where((item) => item.displayName.trim().isNotEmpty).toList();
+      }
     } catch (_) {
       poiError = _ar ? 'تعذر تحميل الخدمات القريبة الآن.' : 'Nearby amenities could not be loaded right now.';
     }
@@ -231,17 +226,26 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
   @override
   void didUpdateWidget(covariant PropertyInsightsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.property.id != widget.property.id ||
+        oldWidget.property.location?.latitude != widget.property.location?.latitude ||
+        oldWidget.property.location?.longitude != widget.property.location?.longitude ||
+        !mapEquals(oldWidget.property.vibeReport, widget.property.vibeReport) ||
+        !listEquals(_reviewTexts(oldWidget.property), _reviewTexts(widget.property))) {
+      _aiRequest++;
+      _aiReport = null;
+      _aiError = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadAiReport();
+      });
+    }
     if (oldWidget.property.id != widget.property.id) {
       _requestedNearby = false;
       _places = const [];
       _nearbyProperties = const [];
       _nearbyError = null;
       _loadingNearby = false;
-      _aiReport = null;
-      _aiError = null;
-      _loadingAi = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) { _loadNearby(); _loadAiReport(); }
+        if (mounted) _loadNearby();
       });
     }
   }
@@ -257,11 +261,9 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
     final listingType = property.isForRent ? (_ar ? 'للإيجار' : 'For rent') : property.isForSale ? (_ar ? 'للبيع' : 'For sale') : _orDash(property.listingType.isNotEmpty ? property.listingType : property.actionType);
     final condition = _orDash(property.propertyCondition);
     final features = property.features.map((f) => f.displayName).where((s) => s.trim().isNotEmpty).take(4).toList();
-    // Percentages are displayed only when supplied by the real AI endpoint.
-    final lifestyleScore = _reportedScore(const ['lifestyle_score', 'lifestyle', 'lifestyle_match']);
-    final investmentScore = _reportedScore(const ['investment_score', 'investment', 'investment_potential']);
-    final neighborhoodScore = _reportedScore(const ['neighborhood_score', 'location_score', 'neighborhood', 'location']);
-    final overallScore = _reportedScore(const ['overall_score', 'vibe_score', 'score', 'total_score']);
+    final quietnessScore = _aiReport?['quietness'];
+    final safetyScore = _aiReport?['safety'];
+    final amenitiesScore = _aiReport?['amenities'];
 
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Container(
@@ -270,6 +272,10 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [Icon(Icons.auto_awesome, color: primary), const SizedBox(width: 9), Expanded(child: Text(_ar ? 'ملخص وتحليل العقار' : 'Property Insights', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900))), Container(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6), decoration: BoxDecoration(color: primary.withValues(alpha: .10), borderRadius: BorderRadius.circular(10)), child: Text(_ar ? 'بيانات حقيقية' : 'Live property data', style: TextStyle(color: primary, fontWeight: FontWeight.w800, fontSize: 11)))]),
           const SizedBox(height: 14),
+          if (_mappedDistances.isNotEmpty)
+            Text(_ar
+              ? 'مؤشر قرب أقرب مكان مسجّل من كل مجموعة في بيانات خريطة دبي. كلما قرب المكان ارتفعت النسبة. المصدر: © مساهمو OpenStreetMap (ODbL).'
+              : 'Proximity to the nearest mapped place in each group in the Dubai map data. Closer places score higher. © OpenStreetMap contributors (ODbL).'),
           if (_loadingAi) ...[
             const SizedBox(height: 10),
             const LinearProgressIndicator(),
@@ -277,30 +283,41 @@ class _PropertyInsightsSectionState extends State<PropertyInsightsSection> {
             Text(_ar ? 'جارٍ تحليل العقار بواسطة خدمة AI...' : 'Requesting real AI property analysis...'),
           ] else if (_aiError != null) ...[
             const SizedBox(height: 10),
-            Text(_ar ? 'تحليل AI غير متوفر حالياً. بيانات العقار أدناه مأخوذة من السيرفر.'
-                : 'AI analysis is unavailable. The property facts below come from the server.'),
+            Text(switch (_aiError) {
+              TimeoutException() => _ar
+                  ? 'خدمة التحليل ما ردّت ضمن المهلة. جرّبي مرة ثانية.'
+                  : 'The analysis service timed out. Try again.',
+              NetworkException() => _ar
+                  ? 'تعذّر الاتصال بخدمة التحليل.'
+                  : 'Could not connect to the analysis service.',
+              _ => _ar
+                  ? 'خدمة التحليل لم ترجع درجات لهذا العقار.'
+                  : 'The analysis service did not return scores for this property.',
+            }),
             Align(alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(onPressed: _loadAiReport,
                 icon: const Icon(Icons.refresh_rounded),
                 label: Text(_ar ? 'إعادة محاولة التحليل' : 'Retry analysis'))),
-          ] else if (_aiReport != null) ...[
+          ] else if (_aiReport != null && (_aiReport!.isEmpty || _mappedDistances.length < _aiReport!.length)) ...[
             const SizedBox(height: 10),
-            Text(_ar ? 'تحليل مباشر من خدمة AI' : 'Live AI service analysis',
-              style: theme.textTheme.bodySmall),
-            if (_reportNarrative != null) ...[
-              const SizedBox(height: 8), Text(_reportNarrative!),
-            ],
-            if (overallScore != null) ...[
-              const SizedBox(height: 8),
-              Text('${_ar ? 'التقييم الإجمالي' : 'Overall score'}: $overallScore%',
-                style: theme.textTheme.titleMedium),
-            ],
+            Text(
+              _aiReport!.isEmpty
+                  ? (_ar ? 'لا توجد بيانات مراجعات كافية لحساب النسب.' : 'There is insufficient review data to calculate scores.')
+                  : (_ar ? 'تحليل AI لمراجعات العقار الأخيرة' : 'AI analysis of recent property reviews'),
+              style: theme.textTheme.bodySmall,
+            ),
           ],
           const SizedBox(height: 14),
           Row(children: [
-            _scoreIndicator(context, _ar ? 'نمط المعيشة' : 'Lifestyle', lifestyleScore, const Color(0xFFB86CF5)),
-            _scoreIndicator(context, _ar ? 'الاستثمار' : 'Investment', investmentScore, const Color(0xFF35B8F4)),
-            _scoreIndicator(context, _ar ? 'الحي والموقع' : 'Neighborhood', neighborhoodScore, const Color(0xFF2CCB98)),
+            _scoreIndicator(context, _mappedDistances.containsKey('quietness')
+                ? (_ar ? 'الحدائق وأماكن الاستجمام' : 'Parks & recreation')
+                : (_ar ? 'الهدوء' : 'Quietness'), quietnessScore, const Color(0xFFB86CF5), meters: _mappedDistances['quietness']),
+            _scoreIndicator(context, _mappedDistances.containsKey('safety')
+                ? (_ar ? 'الشرطة والرعاية الصحية' : 'Police & healthcare')
+                : (_ar ? 'الأمان' : 'Safety'), safetyScore, const Color(0xFF35B8F4), meters: _mappedDistances['safety']),
+            _scoreIndicator(context, _mappedDistances.containsKey('amenities')
+                ? (_ar ? 'قرب الخدمات' : 'Nearby amenities')
+                : (_ar ? 'الخدمات' : 'Amenities'), amenitiesScore, const Color(0xFF2CCB98), meters: _mappedDistances['amenities']),
           ]),
           const SizedBox(height: 18),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

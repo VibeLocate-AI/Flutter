@@ -5,7 +5,6 @@ import '../../../../core/controllers/property_details_controller.dart';
 import '../../../home/data/models/property_model.dart';
 
 import '../../../../core/localization/localization.dart';
-import '../../../home/presentation/widgets/recommended_property_card.dart';
 import '../../../home/presentation/widgets/property_filter_sheet.dart';
 import '../../../home/presentation/widgets/property_categories.dart';
 import 'add_property_page.dart';
@@ -26,8 +25,7 @@ class PropertiesPage extends StatefulWidget {
 class _PropertiesPageState extends State<PropertiesPage> {
   PropertyFilterValues _filters = const PropertyFilterValues();
 
-  MyPropertiesController get controller =>
-      Get.find<MyPropertiesController>();
+  MyPropertiesController get controller => Get.find<MyPropertiesController>();
 
   @override
   void initState() {
@@ -54,16 +52,18 @@ class _PropertiesPageState extends State<PropertiesPage> {
   }
 
   Future<void> _openAddProperty() async {
-    final result = await Navigator.of(context).push<dynamic>(
-      MaterialPageRoute(builder: (_) => const AddPropertyPage()),
-    );
-    if (!mounted ||
-        (result != true && result is! int && result is! Map)) {
+    final result = await Navigator.of(
+      context,
+    ).push<dynamic>(MaterialPageRoute(builder: (_) => const AddPropertyPage()));
+    if (!mounted || (result != true && result is! int && result is! Map)) {
       return;
     }
 
     // Only display listings returned by /api/my-properties. A successful
     // POST without a returned ID is never interpreted as a local listing.
+    if (result is Map<String, dynamic> && controller.hasLoaded) {
+      controller.prepend(PropertyModel.fromJson(result));
+    }
     await controller.reload();
     if (!mounted) return;
 
@@ -83,28 +83,47 @@ class _PropertiesPageState extends State<PropertiesPage> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(ar ? 'حذف العقار؟' : 'Delete property?'),
-        content: Text(ar ? 'هل تريد حذف «${property.displayTitle}»؟ لا يمكن التراجع عن ذلك.' : 'Delete "${property.displayTitle}"? This cannot be undone.'),
+        content: Text(
+          ar
+              ? 'هل تريد حذف «${property.displayTitle}»؟ لا يمكن التراجع عن ذلك.'
+              : 'Delete "${property.displayTitle}"? This cannot be undone.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: Text(ar ? 'إلغاء' : 'Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: Text(ar ? 'حذف' : 'Delete')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(ar ? 'إلغاء' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(ar ? 'حذف' : 'Delete'),
+          ),
         ],
       ),
     );
     if (confirm != true || !mounted) return;
     try {
       if (property.id > 0) {
-        await ApiClient.delete(ApiEndpoints.myProperty(property.id), authenticated: true);
+        await ApiClient.delete(
+          ApiEndpoints.myProperty(property.id),
+          authenticated: true,
+        );
       }
       await MyPropertiesStorage.removeCachedProperty(property.id);
       controller.properties.removeWhere((item) => item.id == property.id);
       controller.properties.refresh();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ar ? 'تم حذف العقار.' : 'Property deleted.')),
-      );
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ar ? 'تم حذف العقار.' : 'Property deleted.')),
+        );
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${ar ? 'تعذر حذف العقار' : 'Could not delete property'}: ${e.toString().replaceFirst('Exception: ', '')}')),
-      );
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${ar ? 'تعذر حذف العقار' : 'Could not delete property'}: ${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
+        );
     }
   }
 
@@ -143,29 +162,35 @@ class _PropertiesPageState extends State<PropertiesPage> {
   }
 
   Widget _buildBody(
-      BuildContext context,
-      ThemeData theme,
-      AppLocalization localization,
-      List<PropertyModel> properties,
-      ) {
+    BuildContext context,
+    ThemeData theme,
+    AppLocalization localization,
+    List<PropertyModel> properties,
+  ) {
     final loading = controller.isLoading.value;
-    if (loading) {
+    if (loading && controller.properties.isEmpty) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        children: const [SizedBox(height: 500, child: Center(child: CircularProgressIndicator()))],
+        children: const [
+          SizedBox(
+            height: 500,
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        ],
       );
     }
 
     final error = controller.error.value;
-    if (error != null) {
-      final lowerError = error.toLowerCase();
-      if (lowerError.contains('socket') || lowerError.contains('network') ||
-          lowerError.contains('internet') || lowerError.contains('connection') ||
-          lowerError.contains('network unavailable') || lowerError.contains('failed host lookup')) {
+    if (error != null && controller.properties.isEmpty) {
+      if (controller.offline.value && controller.properties.isEmpty) {
         return ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          children: [SizedBox(height: MediaQuery.sizeOf(context).height * .65,
-            child: NoInternetView(onRetry: _load))],
+          children: [
+            SizedBox(
+              height: MediaQuery.sizeOf(context).height * .65,
+              child: NoInternetView(onRetry: _load),
+            ),
+          ],
         );
       }
       return ListView(
@@ -179,11 +204,18 @@ class _PropertiesPageState extends State<PropertiesPage> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.error_outline_rounded, size: 42, color: theme.colorScheme.error),
+                    Icon(
+                      Icons.error_outline_rounded,
+                      size: 42,
+                      color: theme.colorScheme.error,
+                    ),
                     const SizedBox(height: 12),
                     Text(error, textAlign: TextAlign.center),
                     const SizedBox(height: 16),
-                    FilledButton(onPressed: _load, child: Text(localization.translate('try_again'))),
+                    FilledButton(
+                      onPressed: _load,
+                      child: Text(localization.translate('try_again')),
+                    ),
                   ],
                 ),
               ),
@@ -193,12 +225,22 @@ class _PropertiesPageState extends State<PropertiesPage> {
       );
     }
 
-    final bottomNavigationSpace =
-        MediaQuery.paddingOf(context).bottom + 156;
+    final bottomNavigationSpace = MediaQuery.paddingOf(context).bottom + 156;
 
     return CustomScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
+        if (loading) const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        if (error != null)
+          SliverToBoxAdapter(
+            child: ListTile(
+              title: Text(error),
+              trailing: IconButton(
+                onPressed: _load,
+                icon: const Icon(Icons.refresh),
+              ),
+            ),
+          ),
         SliverToBoxAdapter(
           child: PropertyCategories(
             onCategorySelected: (typeId) {
@@ -213,12 +255,16 @@ class _PropertiesPageState extends State<PropertiesPage> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
-            child: Row(
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Expanded(
-                  child: Text(
-                    '${properties.length} ${localization.translate('properties')}',
-                    style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
+                Text(
+                  '${properties.length} ${localization.translate('properties')}',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
                 FilledButton.tonalIcon(
@@ -234,99 +280,104 @@ class _PropertiesPageState extends State<PropertiesPage> {
           padding: EdgeInsets.fromLTRB(20, 0, 20, bottomNavigationSpace),
           sliver: properties.isEmpty
               ? SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(28),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.home_work_outlined,
-                      size: 54,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      localization.translate('no_my_properties'),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.home_work_outlined,
+                            size: 54,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            localization.translate('no_my_properties'),
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            localization.translate('add_first_property'),
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          FilledButton.icon(
+                            onPressed: _openAddProperty,
+                            icon: const Icon(Icons.add_rounded),
+                            label: Text(localization.translate('add_property')),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      localization.translate('add_first_property'),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    FilledButton.icon(
-                      onPressed: _openAddProperty,
-                      icon: const Icon(Icons.add_rounded),
-                      label: Text(localization.translate('add_property')),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          )
+                  ),
+                )
               : SliverList.separated(
-            itemCount: properties.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 12),
-            itemBuilder: (context, index) {
-              final property = properties[index];
-              return _MyPropertyCard(
-                property: property,
-                onEdit: () async {
-                  final changed = await Navigator.of(context).push<bool>(
-                    MaterialPageRoute(builder: (_) => EditMyPropertyPage(property: property)),
-                  );
-                  if (changed == true) await controller.reload();
-                },
-                onDelete: () => _deleteProperty(property),
-                onTap: property.id > 0
-                    ? () {
-                  Get.find<PropertyDetailsController>().setProperty(property);
-                  Navigator.pushNamed(
-                    context,
-                    '/property-details',
-                    arguments: property.id,
-                  );
-                }
-                    : null,
-              );
-            },
-          ),
+                  itemCount: properties.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (context, index) {
+                    final property = properties[index];
+                    return _MyPropertyCard(
+                      property: property,
+                      onEdit: () async {
+                        final changed = await Navigator.of(context).push<bool>(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                EditMyPropertyPage(property: property),
+                          ),
+                        );
+                        if (changed == true) await controller.reload();
+                      },
+                      onDelete: () => _deleteProperty(property),
+                      onTap: property.id > 0
+                          ? () {
+                              Get.find<PropertyDetailsController>().setProperty(
+                                property,
+                              );
+                              Navigator.pushNamed(
+                                context,
+                                '/property-details',
+                                arguments: property.id,
+                              );
+                            }
+                          : null,
+                    );
+                  },
+                ),
         ),
       ],
     );
   }
 }
 
-
 String _humanizeStatus(String value) {
-  final normalized = value
-      .replaceAll('_', ' ')
-      .replaceAll('-', ' ')
-      .trim();
+  final normalized = value.replaceAll('_', ' ').replaceAll('-', ' ').trim();
   if (normalized.isEmpty) return 'Pending';
 
   return normalized
       .split(RegExp(r'\s+'))
       .map(
         (word) => word.isEmpty
-        ? word
-        : '${word[0].toUpperCase()}${word.substring(1)}',
-  )
+            ? word
+            : '${word[0].toUpperCase()}${word.substring(1)}',
+      )
       .join(' ');
 }
 
-
 class _MyPropertyCard extends StatelessWidget {
-  const _MyPropertyCard({required this.property, this.onTap, this.onEdit, this.onDelete});
+  const _MyPropertyCard({
+    required this.property,
+    this.onTap,
+    this.onEdit,
+    this.onDelete,
+  });
 
   final PropertyModel property;
   final VoidCallback? onTap;
@@ -348,7 +399,10 @@ class _MyPropertyCard extends StatelessWidget {
       'approved' => localization.translate('approved'),
       'rejected' => localization.translate('rejected'),
       'pending' => localization.translate('pending'),
-      _ => status.isEmpty ? (LocaleManager.instance.isArabic ? 'غير محدد' : 'Not provided') : _humanizeStatus(status),
+      _ =>
+        status.isEmpty
+            ? (LocaleManager.instance.isArabic ? 'غير محدد' : 'Not provided')
+            : _humanizeStatus(status),
     };
     final title = property.displayTitle.trim().isEmpty
         ? localization.translate('property')
@@ -358,215 +412,217 @@ class _MyPropertyCard extends StatelessWidget {
       details.add('${property.bedrooms} ${localization.translate('bedrooms')}');
     }
     if (property.bathrooms > 0) {
-      details.add('${property.bathrooms} ${localization.translate('bathrooms')}');
+      details.add(
+        '${property.bathrooms} ${localization.translate('bathrooms')}',
+      );
     }
     if (property.areaSqft > 0) {
-      details.add('${property.areaSqft.round()} ${localization.translate('area_unit')}');
+      details.add(
+        '${property.areaSqft.round()} ${localization.translate('area_unit')}',
+      );
     }
 
     final theme = Theme.of(context);
-    final cardBackground = theme.colorScheme.surface;
-    final cardBorder = theme.colorScheme.outlineVariant;
-    final primaryText = theme.colorScheme.onSurface;
-    final secondaryText = theme.colorScheme.onSurfaceVariant;
-    final accentBlue = theme.colorScheme.primary;
-    final chipBackground = theme.colorScheme.surfaceContainerHighest;
+    final colors = theme.colorScheme;
+    final location = _propertyLocation(context);
+    final imageUrl = property.primaryImage?.imageUrl.trim() ?? '';
+    final placeholder = ColoredBox(
+      color: colors.primaryContainer,
+      child: Center(
+        child: Icon(
+          Icons.apartment_rounded,
+          size: 32,
+          color: colors.onPrimaryContainer,
+        ),
+      ),
+    );
 
-    return Material(
-      color: cardBackground,
-      borderRadius: BorderRadius.circular(19),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(19),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(15, 15, 15, 15),
-          decoration: BoxDecoration(
-            color: cardBackground,
-            borderRadius: BorderRadius.circular(19),
-            border: Border.all(color: cardBorder.withValues(alpha: .85), width: 1),
-            boxShadow: [
-              BoxShadow(
-                color: theme.colorScheme.shadow.withValues(alpha: .045),
-                blurRadius: 14,
-                offset: const Offset(0, 5),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _CardActionButton(
-                    icon: Icons.delete_outline_rounded,
-                    tooltip: 'Delete property',
-                    color: const Color(0xFFFF4D5E),
-                    onTap: onDelete,
-                  ),
-                  const SizedBox(width: 5),
-                  _CardActionButton(
-                    icon: Icons.edit_rounded,
-                    tooltip: 'Edit property',
-                    color: const Color(0xFFE7EDF7),
-                    onTap: onEdit,
-                    compact: true,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.end,
-                          style: TextStyle(
-                            color: primaryText,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            height: 1.2,
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: onTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    return SizedBox(
+                      height: (constraints.maxWidth * .48).clamp(124.0, 208.0),
+                      width: double.infinity,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (imageUrl.isEmpty)
+                            placeholder
+                          else
+                            Image.network(
+                              imageUrl,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => placeholder,
+                            ),
+                          PositionedDirectional(
+                            top: 10,
+                            start: 10,
+                            end: 10,
+                            child: Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colors.surface,
+                                  borderRadius: BorderRadius.circular(24),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        isApproved
+                                            ? Icons.check_circle_outline_rounded
+                                            : isPending
+                                            ? Icons.schedule_rounded
+                                            : status == 'rejected'
+                                            ? Icons.cancel_outlined
+                                            : Icons.info_outline_rounded,
+                                        size: 16,
+                                        color: status.isEmpty
+                                            ? colors.onSurfaceVariant
+                                            : statusColor,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          statusLabel,
+                                          style: theme.textTheme.labelMedium,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
-                        const SizedBox(height: 4),
+                      ),
+                      if (location.isNotEmpty) ...[
+                        const SizedBox(height: 5),
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
                           children: [
-                            Icon(Icons.location_on_outlined,
-                                size: 12, color: accentBlue),
-                            const SizedBox(width: 3),
-                            Flexible(
+                            Icon(
+                              Icons.location_on_outlined,
+                              size: 16,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 5),
+                            Expanded(
                               child: Text(
-                                _propertyLocation(context),
-                                maxLines: 1,
+                                location,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.end,
-                                style: TextStyle(
-                                  color: secondaryText,
-                                  fontSize: 10,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
                                 ),
                               ),
                             ),
                           ],
                         ),
                       ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(13),
-                    child: SizedBox(
-                      width: 86,
-                      height: 86,
-                      child: property.primaryImage?.imageUrl.isNotEmpty == true
-                          ? Image.network(
-                              property.primaryImage!.imageUrl,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Container(
-                                color: accentBlue.withValues(alpha: .10),
-                                alignment: Alignment.center,
-                                child: Icon(Icons.apartment_rounded, size: 25, color: accentBlue),
-                              ),
-                            )
-                          : Container(
-                              color: accentBlue.withValues(alpha: .10),
-                              alignment: Alignment.center,
-                              child: Icon(Icons.apartment_rounded, size: 25, color: accentBlue),
-                            ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  if (details.isNotEmpty)
-                    Expanded(
-                      child: SizedBox(
-                        height: 24,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          reverse: true,
-                          itemCount: details.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 5),
-                          itemBuilder: (context, index) => Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: chipBackground,
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              details[index],
-                              maxLines: 1,
-                              style: TextStyle(
-                                color: primaryText,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    )
-                  else
-                    const Spacer(),
-
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: statusColor,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isApproved
-                              ? Icons.check_circle_outline_rounded
-                              : isPending
-                              ? Icons.schedule_rounded
-                              : Icons.cancel_outlined,
-                          color: Colors.white,
-                          size: 12,
-                        ),
-                        const SizedBox(width: 4),
+                      if (property.price > 0) ...[
+                        const SizedBox(height: 12),
                         Text(
-                          statusLabel,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 9,
+                          _formatPropertyPrice(),
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: colors.primary,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                       ],
-                    ),
+                      if (details.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 5,
+                          children: [
+                            for (final detail in details)
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  ),
+                                  child: Text(
+                                    detail,
+                                    style: theme.textTheme.labelSmall,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
                   ),
-                  const Spacer(),
-                  Flexible(
-                    child: Text(
-                      _formatPropertyPrice(context),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.end,
-                      style: TextStyle(
-                        color: accentBlue,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w900,
+                ),
+              ],
+            ),
+          ),
+          if (onEdit != null || onDelete != null) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              child: Wrap(
+                spacing: 4,
+                children: [
+                  if (onEdit != null)
+                    TextButton.icon(
+                      onPressed: onEdit,
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      label: Text(localization.translate('edit')),
+                    ),
+                  if (onDelete != null)
+                    TextButton.icon(
+                      onPressed: onDelete,
+                      style: TextButton.styleFrom(
+                        foregroundColor: colors.error,
                       ),
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      label: Text(localization.translate('delete')),
                     ),
-                  ),
                 ],
               ),
-            ],
-          ),
-        ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -577,59 +633,22 @@ class _MyPropertyCard extends StatelessWidget {
     if (location == null) return '';
     if (isArabic) {
       return (location.neighborhoodAr?.trim().isNotEmpty == true
-          ? location.neighborhoodAr!
-          : (location.neighborhoodName ?? location.addressLine1 ?? ''))
+              ? location.neighborhoodAr!
+              : (location.neighborhoodName ?? location.addressLine1))
           .trim();
     }
     return (location.neighborhoodEn?.trim().isNotEmpty == true
-        ? location.neighborhoodEn!
-        : (location.neighborhoodName ?? location.addressLine1 ?? ''))
+            ? location.neighborhoodEn!
+            : (location.neighborhoodName ?? location.addressLine1))
         .trim();
   }
 
-  String _formatPropertyPrice(BuildContext context) {
+  String _formatPropertyPrice() {
     final amount = property.price;
-    final currency = property.currency.trim().isEmpty ? 'USD' : property.currency.trim();
+    final currency = property.currency.trim();
     final formatted = amount == amount.roundToDouble()
         ? amount.toStringAsFixed(0)
         : amount.toStringAsFixed(2);
-    return '$currency $formatted';
+    return '$currency $formatted'.trim();
   }
 }
-
-class _CardActionButton extends StatelessWidget {
-  const _CardActionButton({
-    required this.icon,
-    required this.tooltip,
-    required this.color,
-    required this.onTap,
-    this.compact = false,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final Color color;
-  final VoidCallback? onTap;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: const Color(0xFF172337),
-        shape: const CircleBorder(),
-        child: InkWell(
-          onTap: onTap,
-          customBorder: const CircleBorder(),
-          child: SizedBox(
-            width: compact ? 29 : 34,
-            height: compact ? 29 : 34,
-            child: Icon(icon, size: compact ? 15 : 17, color: color),
-          ),
-        ),
-      ),
-    );
-  }
-}
-

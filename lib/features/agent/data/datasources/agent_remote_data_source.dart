@@ -2,59 +2,34 @@ import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/network/api_client.dart';
 import '../models/agent_property.dart';
 
-/// Laravel Agent API only.
-///
-/// The parsers deliberately keep every map returned by the backend in
-/// AgentProperty.raw / the POI map. The UI can therefore render fields even
-/// when Laravel adds a new field that this Flutter version does not know about.
+typedef AgentPage<T> = ({List<T> items, int? total, bool hasMore});
+
 class AgentRemoteDataSource {
-  Future<List<AgentProperty>> getProperties(String status) async {
-    final response = await ApiClient.get(
+  Future<AgentPage<AgentProperty>> getProperties(
+    String status, {
+    int page = 1,
+  }) async {
+    final result = await _getPage(
       ApiEndpoints.agentProperties,
-      queryParameters: {'status': status},
-      authenticated: true,
+      ['data', 'properties', 'items', 'results'],
+      page: page,
+      query: {'status': status},
     );
-
-    final data = _findFirstList(response, const [
-      'data',
-      'properties',
-      'items',
-      'results',
-    ]);
-
-    return data
-        .whereType<Map>()
-        .map(
-          (item) => AgentProperty.fromJson(
-            item.map((key, value) => MapEntry(key.toString(), value)),
-          ),
-        )
-        .where((item) => item.id != 0)
-        .toList(growable: false);
+    return (
+      items: result.items
+          .map(AgentProperty.fromJson)
+          .where((item) => item.id > 0)
+          .toList(),
+      total: result.total,
+      hasMore: result.hasMore,
+    );
   }
 
-  Future<List<Map<String, dynamic>>> getPois() async {
-    final response = await ApiClient.get(
-      ApiEndpoints.agentPois,
-      authenticated: true,
-    );
-
-    final data = _findFirstList(response, const [
-      'data',
-      'pois',
-      'items',
-      'results',
-    ]);
-
-    return data
-        .whereType<Map>()
-        .map(
-          (item) => item.map(
-            (key, value) => MapEntry(key.toString(), value),
-          ),
-        )
-        .toList(growable: false);
-  }
+  Future<AgentPage<Map<String, dynamic>>> getPois({int page = 1}) => _getPage(
+    ApiEndpoints.agentPois,
+    ['data', 'pois', 'items', 'results'],
+    page: page,
+  );
 
   Future<void> createPoi(Map<String, dynamic> body) async {
     await ApiClient.post(
@@ -79,13 +54,6 @@ class AgentRemoteDataSource {
     );
   }
 
-  Future<void> submitLicense() async {
-    await ApiClient.post(
-      ApiEndpoints.agentLicense,
-      authenticated: true,
-    );
-  }
-
   Future<void> approveProperty(int id) async {
     await ApiClient.put(
       '${ApiEndpoints.agentProperties}/$id/approve',
@@ -103,6 +71,37 @@ class AgentRemoteDataSource {
     );
   }
 
+  Future<AgentPage<Map<String, dynamic>>> _getPage(
+    String path,
+    List<String> keys, {
+    required int page,
+    Map<String, dynamic> query = const {},
+  }) async {
+    final response = await ApiClient.get(
+      path,
+      queryParameters: {...query, 'page': page, 'per_page': 20},
+      authenticated: true,
+    );
+    final items = _findFirstList(response, keys)
+        .whereType<Map>()
+        .map(
+          (item) => item.map((key, value) => MapEntry(key.toString(), value)),
+        )
+        .toList();
+    final pagination = response['pagination'];
+    final total = pagination is Map
+        ? int.tryParse('${pagination['total']}')
+        : null;
+    final lastPage = pagination is Map
+        ? int.tryParse('${pagination['last_page']}')
+        : null;
+    return (
+      items: items,
+      total: total,
+      hasMore: items.isNotEmpty && page < (lastPage ?? page),
+    );
+  }
+
   /// Finds a list through the common Laravel envelopes without dropping
   /// nested response data. If a future backend response adds another wrapper,
   /// the recursive fallback still finds the first list.
@@ -110,9 +109,7 @@ class AgentRemoteDataSource {
     if (value is List) return value;
     if (value is! Map) return const [];
 
-    final map = value.map(
-      (key, value) => MapEntry(key.toString(), value),
-    );
+    final map = value.map((key, value) => MapEntry(key.toString(), value));
 
     for (final key in preferredKeys) {
       final candidate = map[key];

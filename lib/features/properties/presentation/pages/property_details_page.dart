@@ -2,13 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/controllers/property_details_controller.dart';
+import '../../../../core/constants/api_endpoints.dart';
+import '../../../../core/errors/exceptions.dart';
+import '../../../../core/network/api_client.dart';
 
 import '../../../../app/app_router.dart';
 import '../../../../app/navigation/app_bar_actions.dart';
 import '../../../../core/localization/localization.dart';
 import '../../../../core/localization/locale_manager.dart';
 import '../../../../core/state/favorites_manager.dart';
-import '../../../../core/storage/token_storage.dart';
 import '../../../../core/widgets/currency_price.dart';
 import '../../../../core/widgets/no_internet_view.dart';
 import '../../../home/data/models/property_model.dart';
@@ -33,6 +35,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
   PropertyModel? _property;
   bool _loading = true;
   bool _reviewLoading = false;
+  bool _detailsRefreshing = false;
   bool _editingReview = false;
   String? _error;
   int _selectedImage = 0;
@@ -40,12 +43,15 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
   final TextEditingController _reviewController = TextEditingController();
   final PageController _galleryController = PageController();
   PropertyReviewModel? _myReview;
+  bool _ownReviewLoading = true;
+  bool _offline = false;
 
   @override
   void initState() {
     super.initState();
     LocaleManager.instance.addListener(_onLocaleChanged);
     _load();
+    _loadOwnReview();
   }
 
   void _onLocaleChanged() {
@@ -61,6 +67,8 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
   }
 
   Future<void> _load({bool force = false}) async {
+    if (_detailsRefreshing) return;
+    _detailsRefreshing = true;
     final details = Get.find<PropertyDetailsController>();
     final cached = details.getCached(widget.propertyId);
     if (cached != null && mounted) {
@@ -69,14 +77,6 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
         _loading = false;
         _error = null;
       });
-      if (!force) {
-        // Cache-first: render immediately and synchronize in background.
-        details.load(widget.propertyId, force: true).then((fresh) {
-          if (!mounted) return;
-          setState(() => _property = fresh);
-        }).catchError((_) {});
-        return;
-      }
     } else if (mounted) {
       setState(() {
         _loading = true;
@@ -85,7 +85,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
     }
 
     try {
-      final property = await details.load(widget.propertyId, force: force);
+      final property = await details.load(widget.propertyId, force: true);
       if (!mounted) return;
       setState(() {
         _property = property;
@@ -100,8 +100,38 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
+        _offline = error is NetworkException;
         _error = error.toString().replaceFirst('Exception: ', '');
       });
+      if (_property != null) _message(_error!);
+    } finally {
+      _detailsRefreshing = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _loadOwnReview() async {
+    try {
+      final response = await ApiClient.get(
+        ApiEndpoints.propertyReview(widget.propertyId),
+        authenticated: true,
+      );
+      final data = response['data'];
+      if (mounted && data is Map<String, dynamic>) {
+        final review = PropertyReviewModel.fromJson(data)
+            .copyWith(isMine: true, canEdit: true, canDelete: true);
+        setState(() {
+          _myReview = review;
+          _selectedRating = review.rating.clamp(1, 5).toDouble();
+          _reviewController.text = review.comment;
+        });
+      }
+    } on ApiException catch (error) {
+      if (mounted && error.statusCode != 404 && error is! UnauthorizedException) {
+        _message(error.message);
+      }
+    } finally {
+      if (mounted) setState(() => _ownReviewLoading = false);
     }
   }
 
@@ -119,13 +149,12 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
 
   Future<void> _submitReview() async {
     final property = _property;
-    if (property == null || _reviewLoading) return;
+    if (property == null || _reviewLoading || _detailsRefreshing) return;
 
     final text = _reviewController.text.trim();
 
     // Read BuildContext-dependent values before the async gap.
     final localization = AppLocalization.of(context);
-    final authorName = localization.translate('you');
 
     setState(() => _reviewLoading = true);
 
@@ -144,13 +173,20 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
               review: text,
             );
 
-      // The server is the source of truth; never invent a negative review id.
       if (!mounted) return;
-      _reviewController.clear();
-
+      if (result.reviewId != null) {
+        _myReview = PropertyReviewModel(
+          id: result.reviewId,
+          rating: _selectedRating,
+          comment: text,
+          authorName: localization.translate('you'),
+          isMine: true,
+          canEdit: true,
+          canDelete: true,
+        );
+      }
       setState(() {
         _editingReview = false;
-        _selectedRating = 5;
       });
 
       await _load(force: true);
@@ -164,6 +200,10 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
       );
     } catch (error) {
       if (mounted) {
+        if (error is ApiException && error.statusCode == 409) {
+          await _loadOwnReview();
+        }
+        if (!mounted) return;
         _message(
           error.toString().replaceFirst('Exception: ', ''),
         );
@@ -177,7 +217,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
 
   Future<void> _deleteMyReview() async {
     final property = _property;
-    if (property == null || _reviewLoading) return;
+    if (property == null || _reviewLoading || _detailsRefreshing) return;
 
     final localization = AppLocalization.of(context);
     setState(() => _reviewLoading = true);
@@ -228,19 +268,12 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
       );
     }
 
-    if (_property == null || _error != null) {
-      final errorText = (_error ?? '').toLowerCase();
-      final networkError = errorText.contains('internet') ||
-          errorText.contains('connection') ||
-          errorText.contains('network unavailable') ||
-          errorText.contains('socket') ||
-          errorText.contains('failed host lookup');
-
+    if (_property == null) {
       return Scaffold(
         appBar: AppBar(
           actions: const [AgentAppBarAction(), NotificationAppBarAction()],
         ),
-        body: networkError
+        body: _offline
             ? NoInternetView(onRetry: _load)
             : Center(
                 child: Padding(
@@ -1038,11 +1071,14 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
   Widget _buildReviews(BuildContext context, PropertyModel property) {
     final theme = Theme.of(context);
     final reviews = <PropertyReviewModel>[
-      ...property.reviewItems,
-      ...property.reviews.asMap().entries.map(
+      ...property.reviewItems.where((review) => review.id != _myReview?.id || _myReview == null),
+      if (_myReview != null) _myReview! ,
+      ...property.reviews.asMap().entries
+          .where((entry) => entry.value != _myReview?.comment)
+          .map(
         (entry) => PropertyReviewModel(
           id: -entry.key - 1,
-          rating: property.rating > 0 ? property.rating : 5,
+          rating: 0,
           comment: entry.value,
           authorName: AppLocalization.of(context).translate('vibelocate_user'),
         ),
@@ -1055,7 +1091,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
             : reviews.map((r) => r.rating).reduce((a, b) => a + b) / reviews.length;
 
     final counts = List<int>.filled(5, 0);
-    for (final review in reviews) {
+    for (final review in reviews.where((review) => review.rating >= 1)) {
       final index = review.rating.round().clamp(1, 5) - 1;
       counts[index]++;
     }
@@ -1257,7 +1293,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
 
   Widget _buildReviewForm(BuildContext context, PropertyModel property) {
     final theme = Theme.of(context);
-    PropertyReviewModel? myReview;
+    PropertyReviewModel? myReview = _myReview;
     for (final review in property.reviewItems) {
       if (review.isMine) {
         myReview = review;
@@ -1328,8 +1364,8 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
             children: [
               Expanded(
                 child: FilledButton(
-                  onPressed: _reviewLoading ? null : _submitReview,
-                  child: _reviewLoading
+                  onPressed: _reviewLoading || _ownReviewLoading || _detailsRefreshing ? null : _submitReview,
+                  child: _reviewLoading || _ownReviewLoading || _detailsRefreshing
                       ? const SizedBox(
                           width: 20,
                           height: 20,

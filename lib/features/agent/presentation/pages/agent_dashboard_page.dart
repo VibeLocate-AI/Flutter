@@ -1,22 +1,43 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../agent_controller.dart';
+import '../widgets/agent_access.dart';
 import '../../data/models/agent_property.dart';
 import '../../../properties/presentation/pages/add_property_page.dart';
 import '../../../../core/widgets/no_internet_view.dart';
+import '../../../../core/localization/locale_manager.dart';
 
-class AgentDashboardPage extends StatefulWidget {
-  const AgentDashboardPage({super.key});
+String _label(String ar, String en) =>
+    LocaleManager.instance.isArabic ? ar : en;
+
+enum AgentDashboardSection { overview, properties, places }
+
+class AgentDashboardPage extends StatelessWidget {
+  const AgentDashboardPage({
+    super.key,
+    this.section = AgentDashboardSection.overview,
+  });
+
+  final AgentDashboardSection section;
 
   @override
-  State<AgentDashboardPage> createState() => _AgentDashboardPageState();
+  Widget build(BuildContext context) =>
+      AgentAccess(child: _AgentDashboardPageContent(section: section));
 }
 
-class _AgentDashboardPageState extends State<AgentDashboardPage> {
+class _AgentDashboardPageContent extends StatefulWidget {
+  const _AgentDashboardPageContent({required this.section});
+
+  final AgentDashboardSection section;
+
+  @override
+  State<_AgentDashboardPageContent> createState() => _AgentDashboardPageState();
+}
+
+class _AgentDashboardPageState extends State<_AgentDashboardPageContent> {
   late final AgentController controller;
+  AgentDataSection _listingStatus = AgentDataSection.pending;
 
   @override
   void initState() {
@@ -24,95 +45,195 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
     controller = Get.isRegistered<AgentController>()
         ? Get.find<AgentController>()
         : Get.put(AgentController(), permanent: true);
-    controller.load();
+    _load(force: false);
+  }
+
+  Future<void> _load({bool force = true}) => controller.load(
+    force: force,
+    sections: switch (widget.section) {
+      AgentDashboardSection.overview => AgentDataSection.values,
+      AgentDashboardSection.properties => [_listingStatus],
+      AgentDashboardSection.places => const [AgentDataSection.places],
+    },
+  );
+
+  String _listingLabel(AgentDataSection section) => switch (section) {
+    AgentDataSection.pending => _label('قيد المراجعة', 'Pending'),
+    AgentDataSection.approved => _label('مقبول', 'Approved'),
+    AgentDataSection.rejected => _label('مرفوض', 'Rejected'),
+    AgentDataSection.places => _label('الأماكن', 'Places'),
+  };
+
+  Widget _listings(AgentDataSection section) {
+    final properties = switch (section) {
+      AgentDataSection.pending => controller.pending,
+      AgentDataSection.approved => controller.approved,
+      AgentDataSection.rejected => controller.rejected,
+      AgentDataSection.places => throw StateError('Expected a listing status'),
+    };
+    return _section(
+      section,
+      _PropertyGroup(
+        title: _listingLabel(section),
+        properties: properties,
+        total: controller.totals[section],
+        actions: section == AgentDataSection.pending,
+        onApprove: _approve,
+        onReject: _reject,
+      ),
+    );
+  }
+
+  Widget _section(AgentDataSection section, Widget content) {
+    final error = controller.sectionErrors[section];
+    if (controller.completed.contains(section)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          content,
+          if (error != null) Text(error, textAlign: TextAlign.center),
+          if (error != null || controller.more.contains(section))
+            Center(
+              child: TextButton(
+                onPressed: controller.loadingSections.contains(section)
+                    ? null
+                    : () => error == null
+                          ? controller.loadMore(section)
+                          : controller.retry(section),
+                child: Text(
+                  error == null
+                      ? _label('تحميل المزيد', 'Load more')
+                      : _label('إعادة المحاولة', 'Retry'),
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+    if (error != null) {
+      return ListTile(
+        title: Text(_listingLabel(section)),
+        subtitle: Text(error),
+        trailing: IconButton(
+          tooltip: _label('إعادة المحاولة', 'Retry'),
+          onPressed: () => controller.retry(section),
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
   }
 
   @override
   Widget build(BuildContext context) {
+    final showProperties = widget.section != AgentDashboardSection.places;
+    final showPlaces = widget.section != AgentDashboardSection.properties;
+    final overview = widget.section == AgentDashboardSection.overview;
+    final inset = ((MediaQuery.sizeOf(context).width - 820) / 2).clamp(
+      16.0,
+      double.infinity,
+    );
     return Scaffold(
       appBar: AppBar(
-        title: const Text('My Dashboard'),
+        title: Text(switch (widget.section) {
+          AgentDashboardSection.overview => _label(
+            'لوحة الوكيل',
+            'Agent dashboard',
+          ),
+          AgentDashboardSection.properties => _label(
+            'عقارات الوكالة',
+            'Agency listings',
+          ),
+          AgentDashboardSection.places => _label(
+            'أماكن الوكالة',
+            'Agency places',
+          ),
+        }),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(3),
+          child: SizedBox(
+            height: 3,
+            child: Obx(
+              () => controller.isLoading.value
+                  ? const LinearProgressIndicator()
+                  : const SizedBox.expand(),
+            ),
+          ),
+        ),
         actions: [
           Obx(
             () => IconButton(
-              tooltip: 'Refresh Agent data',
-              onPressed: controller.isLoading.value ? null : controller.load,
+              tooltip: _label('تحديث', 'Refresh'),
+              onPressed: controller.isLoading.value ? null : _load,
               icon: const Icon(Icons.refresh_rounded),
             ),
           ),
         ],
       ),
       body: Obx(() {
-        final hasData = controller.pending.isNotEmpty ||
-            controller.approved.isNotEmpty ||
-            controller.rejected.isNotEmpty ||
-            controller.pois.isNotEmpty;
-
-        if (controller.isLoading.value && !hasData) {
-          return const Center(child: CircularProgressIndicator());
+        if (!controller.hasLoaded.value &&
+            !controller.isLoading.value &&
+            controller.offline.value) {
+          return NoInternetView(onRetry: _load);
         }
-        final error = controller.error.value?.toLowerCase() ?? '';
-        if (!hasData && (error.contains('internet') || error.contains('socket') ||
-            error.contains('connection') || error.contains('failed host lookup'))) {
-          return NoInternetView(onRetry: controller.load);
-        }
-
-        return RefreshIndicator(
-          onRefresh: controller.load,
+        return RefreshIndicator.noSpinner(
+          onRefresh: _load,
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+            padding: EdgeInsets.fromLTRB(inset, 12, inset, 36),
             children: [
-              _DashboardHeader(controller: controller),
-              const SizedBox(height: 14),
-              if (controller.error.value != null) ...[
-                _ErrorBanner(message: controller.error.value!),
-                const SizedBox(height: 12),
+              if (overview) ...[
+                _BackendStatusGrid(controller: controller),
+                const SizedBox(height: 20),
               ],
-              _BackendStatusGrid(controller: controller),
-              const SizedBox(height: 20),
-              _PropertyGroup(
-                title: 'Pending Properties',
-                status: 'pending',
-                properties: controller.pending,
-                actions: true,
-                onApprove: controller.approve,
-                onReject: _reject,
-              ),
-              _PropertyGroup(
-                title: 'Approved Properties',
-                status: 'approved',
-                properties: controller.approved,
-              ),
-              _PropertyGroup(
-                title: 'Rejected Properties',
-                status: 'rejected',
-                properties: controller.rejected,
-              ),
-              _PoiGroup(
-                pois: controller.pois,
-                onAdd: () => _openPoiEditor(),
-                onEdit: _openPoiEditor,
-                onDelete: _deletePoi,
-              ),
+              if (widget.section == AgentDashboardSection.properties) ...[
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final section in AgentController.propertySections)
+                      ChoiceChip(
+                        label: Text(_listingLabel(section)),
+                        selected: section == _listingStatus,
+                        onSelected: (selected) {
+                          if (!selected || section == _listingStatus) return;
+                          setState(() => _listingStatus = section);
+                          _load(force: false);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _listings(_listingStatus),
+              ],
+              if (overview)
+                for (final section in AgentController.propertySections)
+                  _listings(section),
+              if (showPlaces)
+                _section(
+                  AgentDataSection.places,
+                  _PoiGroup(
+                    pois: controller.pois,
+                    onAdd: () => _openPoiEditor(),
+                    onEdit: _openPoiEditor,
+                    onDelete: _deletePoi,
+                  ),
+                ),
               const SizedBox(height: 18),
-              OutlinedButton.icon(
-                onPressed: _submitLicense,
-                icon: const Icon(Icons.verified_outlined),
-                label: const Text('Submit Agent License'),
-              ),
-              const SizedBox(height: 9),
-              FilledButton.icon(
-                onPressed: () async {
-                  await Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AddPropertyPage()),
-                  );
-                  await controller.load();
-                },
-                icon: const Icon(Icons.add_home_work_rounded),
-                label: const Text('Add Property'),
-              ),
+              if (showProperties)
+                FilledButton.icon(
+                  onPressed: () async {
+                    final saved = await Navigator.push<Object?>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const AddPropertyPage(),
+                      ),
+                    );
+                    if (mounted && (saved == true || saved is Map))
+                      await _load();
+                  },
+                  icon: const Icon(Icons.add_home_work_rounded),
+                  label: Text(_label('إضافة عقار', 'Add property')),
+                ),
             ],
           ),
         );
@@ -120,28 +241,43 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
     );
   }
 
+  Future<void> _approve(int id) async {
+    try {
+      await controller.approve(id);
+      if (mounted) _message(_label('تم قبول العقار.', 'Listing approved.'));
+    } catch (_) {
+      if (mounted)
+        _message(
+          _label('تعذّر قبول العقار.', 'Could not approve the listing.'),
+        );
+    }
+  }
+
   Future<void> _reject(int id) async {
     final reasonController = TextEditingController();
     final reason = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Reject property'),
+        title: Text(_label('رفض العقار', 'Reject property')),
         content: TextField(
           controller: reasonController,
           maxLines: 3,
-          decoration: const InputDecoration(
-            labelText: 'Reason',
-            hintText: 'Optional rejection reason',
+          decoration: InputDecoration(
+            labelText: _label('السبب', 'Reason'),
+            hintText: _label(
+              'سبب الرفض (اختياري)',
+              'Optional rejection reason',
+            ),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(_label('إلغاء', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, reasonController.text),
-            child: const Text('Reject'),
+            child: Text(_label('رفض', 'Reject')),
           ),
         ],
       ),
@@ -150,18 +286,14 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
     if (reason == null) return;
     try {
       await controller.reject(id, reason: reason);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      _message(e.toString().replaceFirst('Exception: ', ''));
-    }
-  }
-
-  Future<void> _submitLicense() async {
-    try {
-      await controller.submitLicense();
-      if (mounted) _message('Agent license submitted successfully.');
-    } catch (e) {
-      if (mounted) _message(e.toString().replaceFirst('Exception: ', ''));
+      _message(
+        _label(
+          'تعذّر تنفيذ الإجراء. جرّب مرة ثانية.',
+          'Could not complete the action. Please try again.',
+        ),
+      );
     }
   }
 
@@ -175,42 +307,69 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
     final subcategory = TextEditingController(
       text: (existing?['subcategory'] ?? '').toString(),
     );
-    final icon = TextEditingController(text: (existing?['icon'] ?? '').toString());
-    final latitude = TextEditingController(text: (existing?['latitude'] ?? '').toString());
-    final longitude = TextEditingController(text: (existing?['longitude'] ?? '').toString());
+    final icon = TextEditingController(
+      text: (existing?['icon'] ?? '').toString(),
+    );
+    final latitude = TextEditingController(
+      text: (existing?['latitude'] ?? '').toString(),
+    );
+    final longitude = TextEditingController(
+      text: (existing?['longitude'] ?? '').toString(),
+    );
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(existing == null ? 'Create Agent POI' : 'Update Agent POI'),
+        title: Text(
+          existing == null
+              ? _label('إضافة مكان', 'Add place')
+              : _label('تعديل المكان', 'Edit place'),
+        ),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _dialogField(name, 'Name'),
-              _dialogField(category, 'Category'),
-              _dialogField(subcategory, 'Subcategory'),
-              _dialogField(icon, 'Icon'),
-              _dialogField(latitude, 'Latitude', number: true),
-              _dialogField(longitude, 'Longitude', number: true),
+              _dialogField(name, _label('الاسم', 'Name')),
+              _dialogField(category, _label('الفئة', 'Category')),
+              _dialogField(subcategory, _label('الفئة الفرعية', 'Subcategory')),
+              _dialogField(icon, _label('الأيقونة', 'Icon')),
+              _dialogField(
+                latitude,
+                _label('خط العرض', 'Latitude'),
+                number: true,
+              ),
+              _dialogField(
+                longitude,
+                _label('خط الطول', 'Longitude'),
+                number: true,
+              ),
             ],
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(_label('إلغاء', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(existing == null ? 'Create' : 'Update'),
+            child: Text(
+              existing == null ? _label('إضافة', 'Add') : _label('حفظ', 'Save'),
+            ),
           ),
         ],
       ),
     );
 
     if (saved != true) {
-      for (final c in [name, category, subcategory, icon, latitude, longitude]) {
+      for (final c in [
+        name,
+        category,
+        subcategory,
+        icon,
+        latitude,
+        longitude,
+      ]) {
         c.dispose();
       }
       return;
@@ -236,28 +395,43 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
         final id = int.tryParse(
           (existing['id'] ?? existing['osm_id'] ?? '').toString(),
         );
-        if (id == null) throw Exception('POI id was not returned by the backend.');
+        if (id == null)
+          throw Exception('POI id was not returned by the backend.');
         await controller.updatePoi(id, body);
       }
-    } catch (e) {
-      if (mounted) _message(e.toString().replaceFirst('Exception: ', ''));
+    } catch (_) {
+      if (mounted)
+        _message(
+          _label(
+            'تعذّر تنفيذ الإجراء. جرّب مرة ثانية.',
+            'Could not complete the action. Please try again.',
+          ),
+        );
     }
   }
 
   Future<void> _deletePoi(Map<String, dynamic> poi) async {
     final id = int.tryParse((poi['id'] ?? poi['osm_id'] ?? '').toString());
     if (id == null) {
-      _message('This POI has no backend id.');
+      _message(
+        _label('ما وصل معرّف لهذا المكان.', 'This POI has no backend id.'),
+      );
       return;
     }
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete POI?'),
+        title: Text(_label('حذف المكان؟', 'Delete POI?')),
         content: Text((poi['name'] ?? poi['title'] ?? 'This POI').toString()),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(_label('إلغاء', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(_label('حذف', 'Delete')),
+          ),
         ],
       ),
     );
@@ -265,13 +439,21 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
 
     try {
       await controller.deletePoi(id);
-    } catch (e) {
-      if (mounted) _message(e.toString().replaceFirst('Exception: ', ''));
+    } catch (_) {
+      if (mounted)
+        _message(
+          _label(
+            'تعذّر تنفيذ الإجراء. جرّب مرة ثانية.',
+            'Could not complete the action. Please try again.',
+          ),
+        );
     }
   }
 
   void _message(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Widget _dialogField(
@@ -292,46 +474,6 @@ class _AgentDashboardPageState extends State<AgentDashboardPage> {
   }
 }
 
-class _DashboardHeader extends StatelessWidget {
-  const _DashboardHeader({required this.controller});
-
-  final AgentController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(17),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.primaryContainer,
-        borderRadius: BorderRadius.circular(22),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.cloud_done_rounded, color: theme.colorScheme.primary, size: 30),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Laravel Agent data',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  'Every property and POI keeps the complete response returned by the backend.',
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _BackendStatusGrid extends StatelessWidget {
   const _BackendStatusGrid({required this.controller});
   final AgentController controller;
@@ -339,10 +481,33 @@ class _BackendStatusGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final values = [
-      ('Pending', controller.pending.length, Icons.hourglass_top_rounded),
-      ('Approved', controller.approved.length, Icons.check_circle_rounded),
-      ('Rejected', controller.rejected.length, Icons.cancel_rounded),
-      ('POIs', controller.pois.length, Icons.location_on_rounded),
+      if (controller.completed.contains(AgentDataSection.pending))
+        (
+          _label('قيد المراجعة', 'Pending'),
+          controller.totals[AgentDataSection.pending] ??
+              controller.pending.length,
+          Icons.hourglass_top_rounded,
+        ),
+      if (controller.completed.contains(AgentDataSection.approved))
+        (
+          _label('مقبول', 'Approved'),
+          controller.totals[AgentDataSection.approved] ??
+              controller.approved.length,
+          Icons.check_circle_rounded,
+        ),
+      if (controller.completed.contains(AgentDataSection.rejected))
+        (
+          _label('مرفوض', 'Rejected'),
+          controller.totals[AgentDataSection.rejected] ??
+              controller.rejected.length,
+          Icons.cancel_rounded,
+        ),
+      if (controller.completed.contains(AgentDataSection.places))
+        (
+          _label('الأماكن', 'POIs'),
+          controller.totals[AgentDataSection.places] ?? controller.pois.length,
+          Icons.location_on_rounded,
+        ),
     ];
     return GridView.builder(
       shrinkWrap: true,
@@ -350,7 +515,7 @@ class _BackendStatusGrid extends StatelessWidget {
       itemCount: values.length,
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 360,
-        mainAxisExtent: 78,
+        mainAxisExtent: 100,
         crossAxisSpacing: 9,
         mainAxisSpacing: 9,
       ),
@@ -359,19 +524,32 @@ class _BackendStatusGrid extends StatelessWidget {
         decoration: BoxDecoration(
           color: Theme.of(context).colorScheme.surface,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+          border: Border.all(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
         ),
         child: Row(
           children: [
             Icon(values[i].$3, color: Theme.of(context).colorScheme.primary),
             const SizedBox(width: 9),
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('${values[i].$2}', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
-                Text(values[i].$1, style: Theme.of(context).textTheme.bodySmall),
-              ],
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${values[i].$2}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 18,
+                    ),
+                  ),
+                  Text(
+                    values[i].$1,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -383,16 +561,16 @@ class _BackendStatusGrid extends StatelessWidget {
 class _PropertyGroup extends StatelessWidget {
   const _PropertyGroup({
     required this.title,
-    required this.status,
     required this.properties,
+    this.total,
     this.actions = false,
     this.onApprove,
     this.onReject,
   });
 
   final String title;
-  final String status;
   final List<AgentProperty> properties;
+  final int? total;
   final bool actions;
   final Future<void> Function(int id)? onApprove;
   final Future<void> Function(int id)? onReject;
@@ -409,16 +587,22 @@ class _PropertyGroup extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  '$title (${properties.length})',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+                  '$title (${total ?? properties.length})',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ),
-              Text(status, style: theme.textTheme.labelSmall),
             ],
           ),
           const SizedBox(height: 8),
           if (properties.isEmpty)
-            _EmptyBox(text: 'No $status properties returned by the backend.')
+            _EmptyBox(
+              text: _label(
+                'لا توجد عقارات في هذه القائمة.',
+                'No listings in this section.',
+              ),
+            )
           else
             ...properties.map(
               (property) => _BackendPropertyCard(
@@ -450,6 +634,21 @@ class _BackendPropertyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final status = switch (property.status) {
+      'pending' => _label('قيد المراجعة', 'Pending'),
+      'approved' => _label('مقبول', 'Approved'),
+      'rejected' => _label('مرفوض', 'Rejected'),
+      _ => property.status,
+    };
+    final raw = property.raw;
+    final fields = [
+      (_label('الوصف', 'Description'), raw['description']),
+      (_label('نوع العقار', 'Property type'), raw['property_type']),
+      (_label('الغرف', 'Bedrooms'), raw['bedrooms']),
+      (_label('الحمامات', 'Bathrooms'), raw['bathrooms']),
+      (_label('المساحة (قدم²)', 'Area (sq ft)'), raw['area_sqft']),
+      (_label('سبب الرفض', 'Rejection reason'), raw['rejection_reason']),
+    ].where((field) => field.$2?.toString().trim().isNotEmpty == true).toList();
     return Card(
       margin: const EdgeInsets.only(bottom: 9),
       clipBehavior: Clip.antiAlias,
@@ -467,53 +666,59 @@ class _BackendPropertyCard extends StatelessWidget {
           padding: const EdgeInsets.only(top: 4),
           child: Text(
             [
-              if (property.status.isNotEmpty) property.status,
+              if (status.isNotEmpty) status,
               if (property.price.isNotEmpty) property.price,
               if (property.address.isNotEmpty) property.address,
-              '${property.raw.length} backend fields',
             ].join(' • '),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
         ),
-        trailing: actions
-            ? Wrap(
-                spacing: 0,
+        children: [
+          if (actions)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 children: [
-                  IconButton(
-                    tooltip: 'Approve',
-                    onPressed: onApprove == null ? null : () => onApprove!(property.id),
+                  FilledButton.tonalIcon(
+                    onPressed: onApprove == null
+                        ? null
+                        : () => onApprove!(property.id),
                     icon: const Icon(Icons.check_circle_outline_rounded),
+                    label: Text(_label('قبول', 'Approve')),
                   ),
-                  IconButton(
-                    tooltip: 'Reject',
-                    onPressed: onReject == null ? null : () => onReject!(property.id),
+                  OutlinedButton.icon(
+                    onPressed: onReject == null
+                        ? null
+                        : () => onReject!(property.id),
                     icon: const Icon(Icons.cancel_outlined),
+                    label: Text(_label('رفض', 'Reject')),
                   ),
                 ],
-              )
-            : null,
-        children: [
+              ),
+            ),
           Align(
-            alignment: Alignment.centerLeft,
+            alignment: AlignmentDirectional.centerStart,
             child: Text(
-              'Complete backend response',
-              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w900),
+              _label('تفاصيل العقار', 'Listing details'),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
             ),
           ),
           const SizedBox(height: 8),
-          if (property.raw.isEmpty)
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text('The backend returned no extra fields.'),
+          if (fields.isEmpty)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                _label('لا توجد تفاصيل إضافية.', 'No additional details.'),
+              ),
             )
           else
-            ...property.raw.entries.map(
-              (entry) => _BackendField(
-                keyName: entry.key,
-                value: entry.value,
-              ),
-            ),
+            for (final (label, value) in fields)
+              _BackendField(keyName: label, value: value.toString()),
         ],
       ),
     );
@@ -523,16 +728,11 @@ class _BackendPropertyCard extends StatelessWidget {
 class _BackendField extends StatelessWidget {
   const _BackendField({required this.keyName, required this.value});
   final String keyName;
-  final dynamic value;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isComplex = value is Map || value is List;
-    final text = isComplex
-        ? const JsonEncoder.withIndent('  ').convert(value)
-        : (value == null ? 'null' : value.toString());
-
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 6),
@@ -544,14 +744,16 @@ class _BackendField extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(keyName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+          Text(
+            keyName,
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+          ),
           const SizedBox(height: 3),
           SelectableText(
-            text,
+            value,
             style: TextStyle(
               fontSize: 12,
               color: theme.colorScheme.onSurfaceVariant,
-              fontFamily: isComplex ? 'monospace' : null,
             ),
           ),
         ],
@@ -583,8 +785,13 @@ class _PoiGroup extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                'Agency POIs (${pois.length})',
-                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+                _label(
+                  'أماكن الوكالة (${pois.length})',
+                  'Agency places (${pois.length})',
+                ),
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
             IconButton(onPressed: onAdd, icon: const Icon(Icons.add_rounded)),
@@ -592,7 +799,7 @@ class _PoiGroup extends StatelessWidget {
         ),
         const SizedBox(height: 7),
         if (pois.isEmpty)
-          const _EmptyBox(text: 'No POIs returned by the backend.')
+          _EmptyBox(text: _label('لا توجد أماكن مسجّلة.', 'No places listed.'))
         else
           ...pois.map(
             (poi) => Card(
@@ -606,33 +813,48 @@ class _PoiGroup extends StatelessWidget {
                 ),
                 subtitle: Text(
                   [
-                    if ((poi['category'] ?? poi['type'] ?? '').toString().isNotEmpty)
+                    if ((poi['category'] ?? poi['type'] ?? '')
+                        .toString()
+                        .isNotEmpty)
                       (poi['category'] ?? poi['type']).toString(),
-                    '${poi.length} backend fields',
                   ].join(' • '),
                 ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Edit',
-                      onPressed: () => onEdit(poi),
-                      icon: const Icon(Icons.edit_outlined),
-                    ),
-                    IconButton(
-                      tooltip: 'Delete',
-                      onPressed: () => onDelete(poi),
-                      icon: const Icon(Icons.delete_outline_rounded),
-                    ),
-                  ],
-                ),
                 children: [
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton.icon(
+                        onPressed: () => onEdit(poi),
+                        icon: const Icon(Icons.edit_outlined),
+                        label: Text(_label('تعديل', 'Edit')),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => onDelete(poi),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        label: Text(_label('حذف', 'Delete')),
+                      ),
+                    ],
+                  ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                     child: Column(
-                      children: poi.entries
-                          .map((entry) => _BackendField(keyName: entry.key, value: entry.value))
-                          .toList(),
+                      children: [
+                        if (poi['subcategory'] case final value?)
+                          _BackendField(
+                            keyName: _label('الفئة الفرعية', 'Subcategory'),
+                            value: value.toString(),
+                          ),
+                        if (poi['latitude'] case final value?)
+                          _BackendField(
+                            keyName: _label('خط العرض', 'Latitude'),
+                            value: value.toString(),
+                          ),
+                        if (poi['longitude'] case final value?)
+                          _BackendField(
+                            keyName: _label('خط الطول', 'Longitude'),
+                            value: value.toString(),
+                          ),
+                      ],
                     ),
                   ),
                 ],
@@ -660,7 +882,9 @@ class _PropertyImage extends StatelessWidget {
         width: 54,
         height: 54,
         fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => const CircleAvatar(child: Icon(Icons.home_work_outlined)),
+        cacheWidth: (64 * MediaQuery.devicePixelRatioOf(context)).round(),
+        errorBuilder: (_, _, _) =>
+            const CircleAvatar(child: Icon(Icons.home_work_outlined)),
       ),
     );
   }
@@ -672,30 +896,14 @@ class _EmptyBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: .45),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Text(text),
-      );
-}
-
-class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message});
-  final String message;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.errorContainer,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Text(
-          'Refresh issue. Cached Agent data remains visible.\n$message',
-          style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
-        ),
-      );
+    width: double.infinity,
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: Theme.of(
+        context,
+      ).colorScheme.surfaceContainerHighest.withValues(alpha: .45),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Text(text),
+  );
 }

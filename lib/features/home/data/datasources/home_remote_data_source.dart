@@ -2,11 +2,10 @@ import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/localization/locale_manager.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/state/location_manager.dart';
-import '../../../../core/errors/exceptions.dart';
 import '../../../../core/storage/home_cache_storage.dart';
 
 abstract class HomeRemoteDataSource {
-  Future<Map<String, dynamic>> getHome();
+  Future<Map<String, dynamic>> getHome({void Function(Map<String, dynamic>)? onPartial});
   Future<Map<String, dynamic>?> getCachedHome();
 }
 
@@ -19,7 +18,7 @@ class HomeRemoteDataSourceImpl implements HomeRemoteDataSource {
   }
 
   @override
-  Future<Map<String, dynamic>> getHome() async {
+  Future<Map<String, dynamic>> getHome({void Function(Map<String, dynamic>)? onPartial}) async {
     final language = _languageCode();
     final location = LocationManager.instance;
     final query = <String, dynamic>{'per_page': 100};
@@ -36,121 +35,54 @@ class HomeRemoteDataSourceImpl implements HomeRemoteDataSource {
       });
     }
 
-    Map<String, dynamic> aggregate = const {};
-    try {
-      aggregate = await ApiClient.get(
-        ApiEndpoints.home(language),
-        queryParameters: query,
-        authenticated: false,
-      );
-    } on UnauthorizedException {
-      rethrow;
-    } catch (_) {
-      aggregate = const {};
-    }
+    final sections = <String, List<dynamic>>{};
+    Object? loadError;
 
-    final data = _extractMap(aggregate['data']) ?? aggregate;
+    Map<String, dynamic> snapshot() => {
+      'language': language,
+      'total': sections['properties']?.length ?? 0,
+      ...sections,
+      'recommendation_mode': 'recommended',
+      'user_location': location.hasCurrentLocation
+          ? {'latitude': location.latitude, 'longitude': location.longitude}
+          : null,
+    };
 
-    var properties = _extractPropertyList(data, key: 'properties');
-    var featured = _extractPropertyList(data, key: 'featured_properties');
-    var recommended =
-        _extractPropertyList(data, key: 'recommended_properties');
-    var popularAreas = _extractListFromResponse(data, 'popular_areas');
-    var topAgents = _extractListFromResponse(data, 'top_agents');
-
-    // Some Laravel endpoints return {data: [...]} instead of
-    // {data: {featured_properties: [...]}}. The previous parser ignored those
-    // valid responses and Home ended up showing "Unable to load home data".
-    // Each endpoint is therefore parsed independently and accepts both forms.
-    final requests = <Future<Map<String, dynamic>>>[];
-
-    if (featured.isEmpty) {
-      requests.add(
-        _safeGet(ApiEndpoints.homeFeaturedProperties(language)),
-      );
-    }
-    if (recommended.isEmpty) {
-      requests.add(
-        _safeGet(ApiEndpoints.homeRecommendedProperties(language)),
-      );
-    }
-    if (popularAreas.isEmpty) {
-      requests.add(
-        _safeGet(ApiEndpoints.homePopularAreas(language)),
-      );
-    }
-    if (topAgents.isEmpty) {
-      requests.add(
-        _safeGet(ApiEndpoints.homeTopAgents(language)),
-      );
-    }
-
-    if (requests.isNotEmpty) {
-      final results = await Future.wait(requests);
-      var index = 0;
-
-      if (featured.isEmpty) {
-        final response = results[index++];
-        featured = _extractPropertyList(response, key: 'featured_properties');
-      }
-      if (recommended.isEmpty) {
-        final response = results[index++];
-        recommended =
-            _extractPropertyList(response, key: 'recommended_properties');
-      }
-      if (popularAreas.isEmpty) {
-        final response = results[index++];
-        popularAreas = _extractListFromResponse(response, 'popular_areas');
-      }
-      if (topAgents.isEmpty) {
-        final response = results[index++];
-        topAgents = _extractListFromResponse(response, 'top_agents');
-      }
-    }
-
-    // If the aggregate endpoint does not include properties, use one page of
-    // the normal properties endpoint. Do not crawl dozens of pages on Home.
-    if (properties.isEmpty) {
+    Future<void> loadSection(String key, String endpoint, {
+      bool authenticated = false,
+      Map<String, dynamic>? parameters,
+    }) async {
       try {
         final response = await ApiClient.get(
-          ApiEndpoints.propertiesPage(1),
-          queryParameters: query,
-          authenticated: true,
+          endpoint,
+          authenticated: authenticated,
+          queryParameters: parameters,
         );
-        properties = _extractPropertyList(response);
-      } catch (_) {}
+        final items = switch (key) {
+          'properties' || 'featured_properties' || 'recommended_properties' =>
+            _uniqueById(_extractPropertyList(response, key: key)),
+          _ => _uniqueMaps(_extractListFromResponse(response, key)),
+        };
+        sections[key] = items;
+        if (items.isNotEmpty) onPartial?.call(snapshot());
+      } catch (error) {
+        loadError ??= error;
+      }
     }
 
-    if (properties.isEmpty &&
-        featured.isEmpty &&
-        recommended.isEmpty &&
-        popularAreas.isEmpty &&
-        topAgents.isEmpty) {
-      throw const NetworkException('Unable to load VibeLocate data.');
-    }
+    await Future.wait([
+      loadSection('properties', ApiEndpoints.propertiesPage(1),
+        authenticated: true, parameters: query),
+      loadSection('featured_properties', ApiEndpoints.homeFeaturedProperties(language)),
+      loadSection('recommended_properties', ApiEndpoints.homeRecommendedProperties(language)),
+      loadSection('popular_areas', ApiEndpoints.homePopularAreas(language)),
+      loadSection('top_agents', ApiEndpoints.homeTopAgents(language)),
+    ]);
 
-    final result = <String, dynamic>{
-      'success': true,
-      'data': <String, dynamic>{
-        'language': language,
-        'total': _toInt(data['total']) > 0
-            ? _toInt(data['total'])
-            : properties.length,
-        'featured_properties': _uniqueById(featured),
-        'recommended_properties': _uniqueById(recommended),
-        'popular_areas': _uniqueMaps(popularAreas),
-        'top_agents': _uniqueMaps(topAgents),
-        'properties': _uniqueById(properties),
-        'recommendation_mode':
-            data['recommendation_mode']?.toString() ?? 'recommended',
-        'user_location': location.hasCurrentLocation
-            ? {
-                'latitude': location.latitude,
-                'longitude': location.longitude,
-              }
-            : null,
-      },
-    };
+    if (sections.values.every((items) => items.isEmpty) && loadError != null) {
+      throw loadError!;
+    }
+    final result = <String, dynamic>{'success': true, 'data': snapshot()};
 
     // Save exactly the normalized payload consumed by HomeModel. On the next
     // launch the same structure is rendered immediately before the API call.
@@ -162,17 +94,6 @@ class HomeRemoteDataSourceImpl implements HomeRemoteDataSource {
     } catch (_) {}
 
     return result;
-  }
-
-  Future<Map<String, dynamic>> _safeGet(String endpoint) async {
-    try {
-      return await ApiClient.get(
-        endpoint,
-        authenticated: false,
-      );
-    } catch (_) {
-      return const {};
-    }
   }
 
   Map<String, dynamic>? _extractMap(dynamic value) {

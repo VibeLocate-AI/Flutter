@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../../core/controllers/home_controller.dart';
+import '../../../../core/controllers/property_details_controller.dart';
 
 import '../../../../core/localization/localization.dart';
 import '../../../../core/localization/locale_manager.dart';
@@ -14,6 +15,7 @@ import '../../data/models/home_model.dart';
 import '../../data/models/ai_search_response_model.dart';
 import '../../data/models/property_model.dart';
 import '../../../properties/presentation/pages/all_properties_page.dart';
+import '../../../properties/properties_dependencies.dart';
 import '../../../notifications/presentation/pages/notifications_page.dart';
 import '../widgets/featured_property_card.dart';
 import '../widgets/home_error_view.dart';
@@ -51,8 +53,12 @@ class _HomePageState extends State<HomePage> {
   bool _isLoading = true;
 
   int? _selectedTypeId;
+  PropertyPurchaseTab? _purchaseTab;
+  final _catalogs = <(PropertyPurchaseTab, int?), _CatalogPageState>{};
+
 
   String _searchQuery = '';
+  bool _searchSubmitted = false;
 
   bool _isAiSearching = false;
   String? _aiSearchError;
@@ -90,6 +96,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     LocaleManager.instance.removeListener(_onLocaleChanged);
+    Get.find<HomeController>().clearSearch();
     _searchController.dispose();
     super.dispose();
   }
@@ -109,15 +116,21 @@ class _HomePageState extends State<HomePage> {
       });
     }
 
+    void paintPartial() {
+      if (mounted) setState(() => _home = controller.home);
+    }
+
     try {
       if (force) {
         await controller.load(
           force: true,
           highlightPropertyId: widget.highlightPropertyId,
+          onPartial: paintPartial,
         );
       } else {
         await controller.initialize(
           highlightPropertyId: widget.highlightPropertyId,
+          onPartial: paintPartial,
         );
       }
     } finally {
@@ -139,6 +152,7 @@ class _HomePageState extends State<HomePage> {
     final searching = _searchQuery.trim().isNotEmpty;
     setState(() {
       _selectedTypeId = typeId;
+      if (typeId == null) _purchaseTab = null;
       // When the user is already searching, category chips are filters for
       // that search. Do not erase the query or its results.
       if (!searching) {
@@ -148,6 +162,97 @@ class _HomePageState extends State<HomePage> {
         _isAiSearching = false;
       }
     });
+    final tab = _purchaseTab;
+    if (tab != null && (_catalogs[(tab, typeId)]?.nextPage ?? 1) == 1) {
+      _loadCatalogPage(tab);
+    }
+  }
+
+  void _selectPurchaseTab(PropertyPurchaseTab tab) {
+    setState(() {
+      _purchaseTab = tab;
+      _filterValues = _filterValues.copyWith(
+        clearListingType: true,
+        clearRentFrequency: true,
+        clearCategoryId: true,
+      );
+    });
+    if ((_catalogs[(tab, _selectedTypeId)]?.nextPage ?? 1) == 1) _loadCatalogPage(tab);
+  }
+
+  Future<void> _loadCatalogPage(PropertyPurchaseTab tab, {bool refresh = false}) async {
+    final typeId = _selectedTypeId;
+    final catalog = _catalogs.putIfAbsent((tab, typeId), _CatalogPageState.new);
+    if (catalog.loading || (!catalog.hasMore && !refresh)) return;
+    final page = refresh ? 1 : catalog.nextPage;
+    setState(() {
+      catalog.loading = true;
+      catalog.failed = false;
+    });
+    try {
+      final result = await PropertiesDependencies.loadCatalogPage(
+        page, categoryId: tab.categoryId, typeId: typeId,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (refresh) catalog.items.clear();
+        for (final property in result.items) {
+          catalog.items[property.id] = property;
+        }
+        catalog.nextPage = page + 1;
+        catalog.hasMore = result.hasMore;
+        catalog.loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        catalog.loading = false;
+        catalog.failed = true;
+      });
+    }
+  }
+
+  Widget _buildPurchaseListings(AppLocalization localization) {
+    final ar = localization.locale.languageCode == 'ar';
+    final tab = _purchaseTab!;
+    final catalog = _catalogs[(tab, _selectedTypeId)]!;
+    final listings = _filterProperties(catalog.items.values.where((property) {
+      return switch (tab) {
+        PropertyPurchaseTab.sell => property.matchesSellTab,
+        PropertyPurchaseTab.rent => property.isForRent,
+      };
+    }).toList());
+    final Widget footer;
+    if (catalog.loading) {
+      footer = const Center(child: CircularProgressIndicator());
+    } else if (catalog.failed || catalog.hasMore) {
+      footer = Center(child: OutlinedButton(
+        onPressed: () => _loadCatalogPage(tab, refresh: !catalog.hasMore),
+        child: Text(catalog.failed
+            ? (ar ? 'تعذّر تحميل العقارات. حاول مجددًا' : 'Could not load listings. Retry')
+            : (ar ? 'تحميل المزيد' : 'Load more listings')),
+      ));
+    } else {
+      footer = listings.isEmpty
+          ? Center(child: Text(localization.translate('no_properties')))
+          : const SizedBox.shrink();
+    }
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 96),
+      sliver: SliverList.separated(
+        itemCount: listings.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(height: 12),
+        itemBuilder: (context, index) {
+          if (index == listings.length) return footer;
+          final property = listings[index];
+          return RecommendedPropertyCard(
+            property: property,
+            variant: PropertyCardVariant.nearby,
+            onTap: () => _openProperty(property),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _showFilters() async {
@@ -166,9 +271,19 @@ class _HomePageState extends State<HomePage> {
           child: PropertyFilterSheet(
             initialValues: currentValues,
             onApply: (values) {
+              final tab = switch ((values.categoryId, values.listingType, values.rentFrequency)) {
+                (5, _, _) || (_, 'rent', _) => PropertyPurchaseTab.rent,
+                (4, _, _) || (_, 'sale', _) => PropertyPurchaseTab.sell,
+                (_, _, String _) => PropertyPurchaseTab.rent,
+                _ => null,
+              };
               setState(() {
                 _filterValues = values;
+                _purchaseTab = tab ?? _purchaseTab;
               });
+              if (tab != null && (_catalogs[(tab, _selectedTypeId)]?.nextPage ?? 1) == 1) {
+                _loadCatalogPage(tab);
+              }
             },
           ),
         );
@@ -177,15 +292,16 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onSearchChanged(String value) {
+    final query = value.trim();
+    if (_searchQuery == query) return;
+    Get.find<HomeController>().clearSearch();
     setState(() {
-      _searchQuery = value.trim();
-
-      if (_searchQuery.isEmpty) {
-        Get.find<HomeController>().clearSearch();
-        _aiSearchResponse = null;
-        _aiSearchError = null;
-        _isAiSearching = false;
-      }
+      _searchQuery = query;
+      _searchSubmitted = false;
+      _aiSearchResponse = null;
+      _aiSearchError = null;
+      _aiSearchOffline = false;
+      _isAiSearching = false;
     });
   }
 
@@ -197,11 +313,11 @@ class _HomePageState extends State<HomePage> {
     final controller = Get.find<HomeController>();
     setState(() {
       _searchQuery = query;
+      _searchSubmitted = true;
       _isAiSearching = true;
       _aiSearchError = null;
     });
     final searchFuture = controller.searchAi(query);
-    // Render local matches immediately while the remote/AI search continues.
     setState(() {
       _aiSearchResponse = controller.aiSearchResponse;
       _aiSearchError = controller.aiSearchError;
@@ -218,21 +334,25 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  void _openProperty(int propertyId) {
+  void _openProperty(PropertyModel property) {
+    Get.find<PropertyDetailsController>().seedProperty(property);
     Navigator.pushNamed(
       context,
       AppRouter.propertyDetails,
-      arguments: propertyId,
+      arguments: property.id,
     );
   }
 
 
   void _clearSearch() {
+    FocusManager.instance.primaryFocus?.unfocus();
     Get.find<HomeController>().clearSearch();
     setState(() {
       _searchController.clear();
       _searchQuery = '';
+      _searchSubmitted = false;
       _selectedTypeId = null;
+      _purchaseTab = null;
       _filterValues = const PropertyFilterValues();
       _aiSearchResponse = null;
       _aiSearchError = null;
@@ -242,12 +362,10 @@ class _HomePageState extends State<HomePage> {
 
   List<PropertyModel> _filterProperties(
       List<PropertyModel> properties, {
-        bool applyTypeFilter = true,
         bool applySearchText = true,
       }) {
     return properties.where((property) {
       final matchesType =
-          !applyTypeFilter ||
               _selectedTypeId == null ||
               property.typeId == _selectedTypeId;
 
@@ -394,14 +512,12 @@ class _HomePageState extends State<HomePage> {
   List<PropertyModel> _rentProperties(HomeModel home) {
     return _filterProperties(
       _uniqueProperties(home.properties.where((p) => p.isForRent).toList()),
-      applyTypeFilter: false,
     );
   }
 
   List<PropertyModel> _saleProperties(HomeModel home) {
     return _filterProperties(
       _uniqueProperties(home.properties.where((p) => p.isForSale).toList()),
-      applyTypeFilter: false,
     );
   }
 
@@ -410,7 +526,6 @@ class _HomePageState extends State<HomePage> {
       _uniqueProperties(
         home.properties.where((p) => p.isUnderConstruction).toList(),
       ),
-      applyTypeFilter: false,
     );
   }
 
@@ -582,13 +697,7 @@ class _HomePageState extends State<HomePage> {
     }
 
     if (_errorMessage != null) {
-      final networkError = _errorMessage!.toLowerCase().contains('network unavailable') ||
-          _errorMessage!.toLowerCase().contains('internet') ||
-          _errorMessage!.toLowerCase().contains('connection') ||
-          _errorMessage!.toLowerCase().contains('socket') ||
-          _errorMessage!.toLowerCase().contains('failed host lookup');
-
-      return networkError
+      return controller.offline
           ? NoInternetView(onRetry: _loadHome)
           : HomeErrorView(
               message: _errorMessage!,
@@ -629,7 +738,6 @@ class _HomePageState extends State<HomePage> {
     _nearbyProperties(home);
     final allProperties = _filterProperties(
       _uniqueProperties(home.properties),
-      applyTypeFilter: false,
     );
     final rentProperties = _rentProperties(home);
     final saleProperties = _saleProperties(home);
@@ -646,7 +754,13 @@ class _HomePageState extends State<HomePage> {
             : 365.0;
 
     return RefreshIndicator(
-      onRefresh: _loadHome,
+      onRefresh: () async {
+        if (_purchaseTab != null) {
+          await _loadCatalogPage(_purchaseTab!, refresh: true);
+        } else {
+          await _loadHome();
+        }
+      },
       child: CustomScrollView(
         physics:
         const AlwaysScrollableScrollPhysics(),
@@ -684,20 +798,20 @@ class _HomePageState extends State<HomePage> {
                 },
                 onSearch:
                 _performAiSearch,
-                isLoading:
-                _isAiSearching,
-                isSearching: isSearchMode,
+                isSearching: _searchSubmitted,
                 onCancel: _clearSearch,
               ),
             ),
           ),
           // Category and property type filters are hidden in AI search mode.
           if (!isSearchMode) SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, isSearchMode ? 0 : 4, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
             sliver: SliverToBoxAdapter(
               child: PropertyCategories(
                 onCategorySelected: _onCategorySelected,
                 onMoreFilters: _showFilters,
+                purchaseTab: _purchaseTab,
+                onPurchaseTabSelected: _selectPurchaseTab,
               ),
             ),
           ),
@@ -706,6 +820,8 @@ class _HomePageState extends State<HomePage> {
               context,
               localization,
             )
+          else if (_purchaseTab != null)
+            _buildPurchaseListings(localization)
           else ...[
             if (home.popularAreas.isNotEmpty)
               SliverPadding(
@@ -823,7 +939,7 @@ class _HomePageState extends State<HomePage> {
                           (context, index) {
                         return FeaturedPropertyCard(
                           property: featured[index],
-                          onTap: () => _openProperty(featured[index].id),
+                          onTap: () => _openProperty(featured[index]),
                         );
                       },
                     ),
@@ -881,7 +997,7 @@ class _HomePageState extends State<HomePage> {
                           RecommendedPropertyCard(
                             property: property,
                             variant: PropertyCardVariant.recommended,
-                            onTap: () => _openProperty(property.id),
+                            onTap: () => _openProperty(property),
                           ),
                         );
                       },
@@ -941,7 +1057,7 @@ class _HomePageState extends State<HomePage> {
                       (context, index) {
                     return RecommendedPropertyCard(
                       property: nearby[index],
-                      onTap: () => _openProperty(nearby[index].id),
+                      onTap: () => _openProperty(nearby[index]),
                     );
                   },
                 ),
@@ -970,7 +1086,7 @@ class _HomePageState extends State<HomePage> {
                   itemBuilder: (context, index) => RecommendedPropertyCard(
                     property: allProperties[index],
                     variant: PropertyCardVariant.nearby,
-                    onTap: () => _openProperty(allProperties[index].id),
+                    onTap: () => _openProperty(allProperties[index]),
                   ),
                 ),
               ),
@@ -999,7 +1115,7 @@ class _HomePageState extends State<HomePage> {
                   itemBuilder: (context, index) => RecommendedPropertyCard(
                     property: rentProperties[index],
                     variant: PropertyCardVariant.nearby,
-                    onTap: () => _openProperty(rentProperties[index].id),
+                    onTap: () => _openProperty(rentProperties[index]),
                   ),
                 ),
               ),
@@ -1028,7 +1144,7 @@ class _HomePageState extends State<HomePage> {
                   itemBuilder: (context, index) => RecommendedPropertyCard(
                     property: saleProperties[index],
                     variant: PropertyCardVariant.recommended,
-                    onTap: () => _openProperty(saleProperties[index].id),
+                    onTap: () => _openProperty(saleProperties[index]),
                   ),
                 ),
               ),
@@ -1060,7 +1176,7 @@ class _HomePageState extends State<HomePage> {
                     property: underConstructionProperties[index],
                     variant: PropertyCardVariant.recommended,
                     onTap: () => _openProperty(
-                      underConstructionProperties[index].id,
+                      underConstructionProperties[index],
                     ),
                   ),
                 ),
@@ -1216,13 +1332,8 @@ class _HomePageState extends State<HomePage> {
       ];
     }
 
-    final explicitBudget = _extractBudget(_searchQuery);
-    final filteredResults = response.properties.where((result) {
-      // AI results must be taken from the backend without hidden stale UI filters.
-      const passesUiFilters = true;
-      final passesBudget = explicitBudget == null || result.property.price <= explicitBudget;
-      return passesUiFilters && passesBudget;
-    }).toList(growable: false);
+    final filteredResults = response.properties;
+    final understood = _buildUnderstandingText(response.understood, localization);
 
     return [
       SliverPadding(
@@ -1275,16 +1386,7 @@ class _HomePageState extends State<HomePage> {
                             .titleLarge,
                       ),
                     ),
-                    IconButton(
-                      tooltip:
-                      localization.translate(
-                        'clear',
-                      ),
-                      onPressed: _clearSearch,
-                      icon: const Icon(
-                        Icons.close_rounded,
-                      ),
-                    ),
+
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1295,21 +1397,13 @@ class _HomePageState extends State<HomePage> {
                       .textTheme
                       .bodyMedium,
                 ),
-                if (response
-                    .understood
-                    .propertyType !=
-                    null) ...[
+                if (understood.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Text(
-                    _buildUnderstandingText(
-                      response.understood,
-                      localization,
-                    ),
-                    style:
-                    Theme.of(context)
-                        .textTheme
-                        .bodySmall,
-                  ),
+                  Text(understood, style: Theme.of(context).textTheme.bodySmall),
+                ],
+                if (response.understood.clarificationMessage case final message?) ...[
+                  const SizedBox(height: 10),
+                  Text(message),
                 ],
               ],
             ),
@@ -1338,12 +1432,6 @@ class _HomePageState extends State<HomePage> {
     ];
   }
 
-  double? _extractBudget(String query) {
-    final normalized = query.toLowerCase().replaceAll(',', '').replaceAll('٬', '');
-    final match = RegExp(r'(?:under|below|less than|max(?:imum)?|تحت|أقل من|اقل من)\s*(?:aed|د\.?إ\.?|درهم)?\s*([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*(?:aed|درهم)').firstMatch(normalized);
-    final raw = match?.group(1) ?? match?.group(2);
-    return raw == null ? null : double.tryParse(raw);
-  }
 
   String _buildUnderstandingText(
       AiSearchUnderstandingModel understood,
@@ -1406,7 +1494,7 @@ class _HomePageState extends State<HomePage> {
           ),
         RecommendedPropertyCard(
           property: result.property,
-          onTap: () => _openProperty(result.property.id),
+          onTap: () => _openProperty(result.property),
         ),
       ],
     );
@@ -1426,4 +1514,11 @@ class _HomePageState extends State<HomePage> {
       ),
     );
   }
+}
+class _CatalogPageState {
+  final items = <int, PropertyModel>{};
+  int nextPage = 1;
+  bool hasMore = true;
+  bool loading = false;
+  bool failed = false;
 }

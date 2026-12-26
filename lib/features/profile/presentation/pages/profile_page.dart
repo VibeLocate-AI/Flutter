@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -16,6 +14,7 @@ import '../../../../core/storage/token_storage.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/state/currency_manager.dart';
 import '../../../../core/theme/app_text_styles.dart';
+import '../../../agent/agent_controller.dart';
 import '../../../auth/auth_dependencies.dart';
 import '../../data/models/profile_model.dart';
 import '../../profile_dependencies.dart';
@@ -62,6 +61,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _loadProfile() async {
     if (!mounted) return;
+    if (_saving || _editing) return;
     _offline = false;
 
     // Render the locally persisted account immediately. The network request
@@ -87,16 +87,18 @@ class _ProfilePageState extends State<ProfilePage> {
     });
 
     try {
-      final profile = await ProfileDependencies.getProfile().timeout(
-        const Duration(seconds: 10),
-      );
+      final profile = await ProfileDependencies.getProfile();
 
       if (!mounted) return;
-      setState(() => _setProfile(profile));
+      if (!_saving && !_editing) setState(() => _setProfile(profile));
     } on NetworkException {
-      if (mounted) setState(() => _offline = true);
-    } on TimeoutException {
-      // The server may be cold; do not report this as missing internet.
+      if (mounted) {
+        setState(() => _offline = true);
+        if (_profile?.id != 0) {
+          _showError(LocaleManager.instance.isArabic
+              ? 'لا يوجد اتصال بالإنترنت.' : 'No internet connection.');
+        }
+      }
     } catch (_) {
       // Keep the locally persisted profile. A later pull-to-refresh can retry.
     }
@@ -125,17 +127,16 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _saveProfile() async {
-    final localization = AppLocalization.of(context);
-
-    if (_nameController.text.trim().length < 2 ||
-        _emailController.text.trim().isEmpty) {
-      _showError(
-        localization.translate('complete_required_fields'),
-      );
-
+    if (_saving) return;
+    final ar = LocaleManager.instance.isArabic;
+    if (_nameController.text.trim().split(RegExp(r'\s+')).length < 2) {
+      _showError(ar ? 'أدخل الاسم الأول واسم العائلة.' : 'Enter your first and last name.');
       return;
     }
-
+    if (_bioController.text.trim().runes.length > 300) {
+      _showError(ar ? 'النبذة يجب ألا تتجاوز 300 حرف.' : 'Bio must be 300 characters or fewer.');
+      return;
+    }
     final email = _emailController.text.trim();
     final phone = _phoneController.text.trim();
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
@@ -143,7 +144,9 @@ class _ProfilePageState extends State<ProfilePage> {
           ? 'يرجى إدخال بريد إلكتروني صحيح' : 'Please enter a valid email address.');
       return;
     }
-    if (phone.isNotEmpty && !RegExp(r'^\+?[0-9 ()-]{6,20}$').hasMatch(phone)) {
+    if (phone.isNotEmpty &&
+        (!RegExp(r'^\+?[0-9 ()-]+$').hasMatch(phone) ||
+            !RegExp(r'^[0-9]{6,15}$').hasMatch(phone.replaceAll(RegExp(r'[^0-9]'), '')))) {
       _showError(LocaleManager.instance.isArabic
           ? 'يرجى إدخال رقم هاتف صحيح' : 'Please enter a valid phone number.');
       return;
@@ -192,25 +195,27 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _pickAvatar() async {
-    final picker = ImagePicker();
-
-    final image = await picker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 85,
-      maxWidth: 1200,
-    );
-
-    if (image == null) {
-      return;
-    }
-
-    setState(() {
-      _saving = true;
-    });
-
+    if (_saving) return;
+    setState(() => _saving = true);
     try {
+      final picker = ImagePicker();
+
+      final image = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1200,
+      );
+
+      if (!mounted || image == null) return;
+      final maximumBytes = 5 * 1024 * 1024;
+      if (await image.length() > maximumBytes) {
+        if (mounted) _showError(LocaleManager.instance.isArabic
+            ? 'حجم الصورة يجب ألا يتجاوز ٥ ميغابايت.'
+            : 'Choose a photo of 5 MB or less.');
+        return;
+      }
       final profile = await ProfileDependencies.uploadAvatar(
-        image.path,
+        image,
       );
 
       if (!mounted) {
@@ -458,6 +463,9 @@ class _ProfilePageState extends State<ProfilePage> {
       // local tokens below so the user is never trapped in a stale session.
       await TokenStorage.clearSession();
     }
+    if (Get.isRegistered<AgentController>()) {
+      await Get.delete<AgentController>(force: true);
+    }
     if (Get.isRegistered<FavoritesController>()) {
       await Get.find<FavoritesController>().resetForAccountChange();
     }
@@ -518,7 +526,8 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
         ],
       ),
-      body: _offline ? NoInternetView(onRetry: _loadProfile) : RefreshIndicator(
+      body: _offline && (_profile?.id ?? 0) == 0
+          ? NoInternetView(onRetry: _loadProfile) : RefreshIndicator(
         onRefresh: _loadProfile,
         child: ListView(
           physics:
@@ -854,8 +863,9 @@ class _ProfilePageState extends State<ProfilePage> {
           child: FilledButton.icon(
             onPressed:
             _saving ? null : _saveProfile,
-            icon:
-            const Icon(Icons.check_rounded),
+            icon: _saving
+                ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.check_rounded),
             label: Text(
               AppLocalization.of(context).translate('save_changes'),
             ),

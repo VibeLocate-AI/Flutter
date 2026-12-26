@@ -4,9 +4,11 @@ class ReviewResultModel {
     required this.rating,
     required this.totalReviews,
     required this.message,
+    this.reviewId,
   });
 
   final int propertyId;
+  final int? reviewId;
   final double rating;
   final int totalReviews;
   final String message;
@@ -15,6 +17,7 @@ class ReviewResultModel {
     Map<String, dynamic> json,
   ) {
     return ReviewResultModel(
+      reviewId: int.tryParse(json['review_id']?.toString() ?? ''),
       propertyId: int.tryParse(
             json['property_id']?.toString() ?? '',
           ) ??

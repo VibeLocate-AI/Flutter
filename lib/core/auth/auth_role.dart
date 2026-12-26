@@ -1,3 +1,5 @@
+import '../storage/token_storage.dart';
+
 class AuthRole {
   AuthRole._();
 
@@ -13,6 +15,9 @@ class AuthRole {
       'property-agent',
     }.contains(normalized);
   }
+
+  static Future<bool> hasAgentSession() async =>
+      isAgent(await TokenStorage.getRole()) && await TokenStorage.hasSession();
 
   static bool isKnown(String? role) {
     return normalize(role).isNotEmpty;

@@ -81,8 +81,11 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
   }
 
   Future<String?> _resolveQrData(TwoFactorSetupModel setup) async {
-    final direct = setup.otpauthUrl.trim();
-    if (direct.isNotEmpty) return direct;
+    final direct = Uri.tryParse(setup.otpauthUrl.trim());
+    if (direct?.scheme == 'otpauth' && direct?.host == 'totp' &&
+        direct?.queryParameters['secret']?.isNotEmpty == true) {
+      return direct.toString();
+    }
 
     final secret = setup.secret.trim();
     if (secret.isEmpty) return null;
@@ -104,8 +107,11 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
   }
 
   Future<void> _verify() async {
-    final code = _codeController.text.trim();
-    if (code.length != 6) {
+    final code = _codeController.text.trim().replaceAllMapped(
+      RegExp('[٠-٩۰-۹]'),
+      (match) => (match[0]!.codeUnitAt(0) & 0xF).toString(),
+    );
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) {
       _message(SecurityStrings.code6);
       return;
     }
@@ -316,7 +322,7 @@ class _TwoFactorPageState extends State<TwoFactorPage> {
                               keyboardType: TextInputType.number,
                               maxLength: 6,
                               inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
+                                FilteringTextInputFormatter.allow(RegExp('[0-9٠-٩۰-۹]')),
                               ],
                               textAlign: TextAlign.center,
                               decoration: InputDecoration(

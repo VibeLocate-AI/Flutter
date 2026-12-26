@@ -6,7 +6,7 @@ class GetHome {
 
   final HomeRepository repository;
 
-  Future<HomeModel> call() {
-    return repository.getHome();
+  Future<HomeModel> call({void Function(HomeModel)? onPartial}) {
+    return repository.getHome(onPartial: onPartial);
   }
 }

@@ -69,19 +69,6 @@ class _AgentRegisterPageState extends State<AgentRegisterPage> {
         licenseNumber: _license.text.trim(),
       );
 
-      // The standalone agent form must request the same email OTP as the
-      // combined registration form before opening the verification screen.
-      String? otpRequestError;
-      try {
-        await AuthDependencies.resendVerification(email: email);
-      } on ApiException catch (error) {
-        otpRequestError = error.message;
-        debugPrint('AGENT OTP REQUEST FAILED: ${error.message}');
-      } catch (error) {
-        otpRequestError = error.toString();
-        debugPrint('AGENT OTP REQUEST FAILED: $error');
-      }
-
       if (!mounted) return;
       Navigator.pushNamed(
         context,
@@ -91,9 +78,6 @@ class _AgentRegisterPageState extends State<AgentRegisterPage> {
           purpose: VerificationPurpose.emailVerification,
         ),
       );
-      if (otpRequestError != null && mounted) {
-        _showMessage('Agent account created, but OTP sending was not confirmed: $otpRequestError. Retry from the verification screen.');
-      }
     } on ApiException catch (error) {
       if (!mounted) return;
       _showMessage(error.message);

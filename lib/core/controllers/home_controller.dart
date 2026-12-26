@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:get/get.dart';
 import '../../features/home/data/models/ai_search_response_model.dart';
 import '../../features/home/data/models/home_model.dart';
@@ -5,6 +7,7 @@ import '../../features/home/data/models/property_model.dart';
 import '../../features/home/home_dependencies.dart';
 import '../../features/properties/properties_dependencies.dart';
 import '../errors/exceptions.dart';
+import '../localization/locale_manager.dart';
 import 'property_details_controller.dart';
 
 class HomeController extends GetxController {
@@ -12,6 +15,7 @@ class HomeController extends GetxController {
   PropertyModel? highlightedProperty;
   AiSearchResponseModel? aiSearchResponse;
   String? errorMessage;
+  bool offline = false;
   String? aiSearchError;
   bool aiSearchOffline = false;
   bool isLoading = false;
@@ -21,6 +25,7 @@ class HomeController extends GetxController {
   bool _initialized = false;
   Future<void>? _loadingFuture;
   int _searchGeneration = 0;
+  Completer<void>? _searchAbort;
 
   /// Restores the last normalized Home payload without waiting for the network.
   /// The UI calls this before the refresh request so cached cards are visible
@@ -40,19 +45,21 @@ class HomeController extends GetxController {
     }
   }
 
-  Future<void> initialize({int? highlightPropertyId}) async {
+  Future<void> initialize({int? highlightPropertyId, void Function()? onPartial}) async {
     if (_initialized && highlightPropertyId == null) return;
     await load(
       force: !_initialized,
+      onPartial: onPartial,
       highlightPropertyId: highlightPropertyId,
     );
   }
 
   Future<void> load({
     bool force = false,
+    void Function()? onPartial,
     int? highlightPropertyId,
   }) {
-    if (_loadingFuture != null && !force) {
+    if (_loadingFuture != null) {
       return _loadingFuture!;
     }
 
@@ -60,13 +67,14 @@ class HomeController extends GetxController {
       return Future.value();
     }
 
-    final future = _loadInternal(highlightPropertyId);
+    final future = _loadInternal(highlightPropertyId, onPartial);
     _loadingFuture = future;
     return future.whenComplete(() => _loadingFuture = null);
   }
 
-  Future<void> _loadInternal(int? highlightPropertyId) async {
+  Future<void> _loadInternal(int? highlightPropertyId, void Function()? onPartial) async {
     errorMessage = null;
+    offline = false;
 
     // Cache-first: the previous successful Home payload is rendered before
     // waiting for the network. This also means a slow/failing API cannot turn
@@ -80,7 +88,12 @@ class HomeController extends GetxController {
     isLoading = home == null;
 
     try {
-      final result = await HomeDependencies.getHome();
+      final showPartial = home == null;
+      final result = await HomeDependencies.getHome(onPartial: (partial) {
+        if (!showPartial) return;
+        home = partial;
+        onPartial?.call();
+      });
 
       // Never replace useful cached data with an empty response. This protects
       // the UI from a temporary Laravel/Render response with no payload.
@@ -115,6 +128,7 @@ class HomeController extends GetxController {
       }
       if (home == null) rethrow;
     } catch (e) {
+      offline = e is NetworkException;
       // If cache exists, silently keep it and refresh again later. Do not show
       // "Unable to load home data" over valid cached content.
       if (home != null) {
@@ -152,7 +166,7 @@ class HomeController extends GetxController {
     final seen = <int>{};
     for (final property in properties) {
       if (seen.add(property.id)) {
-        detailsController.setProperty(property);
+        detailsController.seedProperty(property);
       }
     }
 
@@ -162,6 +176,8 @@ class HomeController extends GetxController {
   }
 
   Future<void> searchAi(String query) async {
+    _searchAbort?.complete();
+    _searchAbort = null;
     final generation = ++_searchGeneration;
     final q = query.trim();
 
@@ -174,6 +190,18 @@ class HomeController extends GetxController {
       return;
     }
 
+    final length = q.runes.length;
+    if (length < 2 || length > 500) {
+      aiSearchResponse = null;
+      aiSearchOffline = false;
+      isAiSearching = false;
+      aiSearchError = LocaleManager.instance.isArabic
+          ? 'اكتب عبارة بحث من ٢ إلى ٥٠٠ حرف.'
+          : 'Enter a search query between 2 and 500 characters.';
+      return;
+    }
+
+    final abort = _searchAbort = Completer<void>();
     isAiSearching = true;
     aiSearchError = null;
     aiSearchOffline = false;
@@ -181,8 +209,7 @@ class HomeController extends GetxController {
     try {
       // Search results and match scores must come from the API. Do not display
       // cached/local substring matches as if they were AI-ranked results.
-      final response = await HomeDependencies.aiContextualSearch(q)
-          .timeout(const Duration(seconds: 60));
+      final response = await HomeDependencies.aiContextualSearch(q, abortTrigger: abort.future);
       if (generation != _searchGeneration) return;
       aiSearchResponse = response;
       if (response.properties.isEmpty) {
@@ -200,14 +227,22 @@ class HomeController extends GetxController {
     } catch (_) {
       if (generation != _searchGeneration) return;
       aiSearchResponse = null;
-      aiSearchError = 'Search service is unavailable right now. Please try again.';
+      aiSearchError = LocaleManager.instance.isArabic
+          ? 'خدمة البحث غير متاحة حاليًا. حاول مرة أخرى.'
+          : 'Search service is unavailable right now. Please try again.';
     } finally {
-      if (generation == _searchGeneration) isAiSearching = false;
+      if (generation == _searchGeneration) {
+        abort.complete();
+        _searchAbort = null;
+        isAiSearching = false;
+      }
     }
   }
 
   void clearSearch() {
     ++_searchGeneration;
+    _searchAbort?.complete();
+    _searchAbort = null;
     aiSearchResponse = null;
     aiSearchError = null;
     aiSearchOffline = false;

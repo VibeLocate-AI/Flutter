@@ -47,8 +47,10 @@ class PropertyModel {
     this.owner,
     this.agency,
     this.primaryAction,
+    this.vibeReport,
   });
 
+  final Map<String, dynamic>? vibeReport;
   final int id;
   final int typeId;
   final int categoryId;
@@ -139,12 +141,26 @@ class PropertyModel {
 
   bool get isForRent {
     final value = (listingType.trim().isNotEmpty ? listingType : (actionType ?? '')).trim().toLowerCase();
-    return value == 'rent' || value == 'rental' || value == 'for_rent' || value == 'lease' || value == 'leasing';
+    return categoryId == 5 || value == 'rent' || value == 'rental' || value == 'for_rent' || value == 'lease' || value == 'leasing';
+  }
+
+  bool get matchesSellTab {
+    const sale = {'sell', 'sale', 'for_sale'};
+    return !isForRent && (categoryId == 4 ||
+        sale.contains(listingType.trim().toLowerCase()) ||
+        sale.contains(actionType?.trim().toLowerCase()));
+  }
+
+  bool get matchesBuyTab {
+    const buy = {'buy', 'purchase', 'wanted', 'for_buy'};
+    return !isForRent && !matchesSellTab &&
+        (buy.contains(actionType?.trim().toLowerCase()) ||
+         buy.contains(listingType.trim().toLowerCase()));
   }
 
   bool get isForSale {
     final value = (listingType.trim().isNotEmpty ? listingType : (actionType ?? '')).trim().toLowerCase();
-    return value == 'sale' || value == 'sell' || value == 'for_sale' || value == 'buy' || value == 'purchase';
+    return value == 'sale' || value == 'sell' || value == 'for_sale' || value == 'buy' || value == 'purchase' || (value.isEmpty && categoryId == 4);
   }
 
   bool get isUnderConstruction {
@@ -227,6 +243,8 @@ class PropertyModel {
 
     return PropertyModel(
       id: _toInt(json['id']),
+      vibeReport: json['vibe_report'] is Map<String, dynamic>
+          ? json['vibe_report'] as Map<String, dynamic> : null,
       typeId: _toInt(json['type_id']),
       categoryId: _toInt(json['category_id']),
       statusId: _toInt(json['status_id'] ?? json['approval_status_id']),
@@ -350,7 +368,7 @@ class PropertyModel {
   static String _approvalStatus(Map<String, dynamic> json) {
     // Prefer explicit approval fields. A generic `status` may describe whether
     // a listing is active/published, which is not the moderation status.
-    final explicit = json['approval_status'] ?? json['approvalStatus'];
+    final explicit = json['moderation_status'] ?? json['approval_status'] ?? json['approvalStatus'];
     String normalize(dynamic value) {
       if (value is Map) {
         value = value['slug'] ?? value['name'] ?? value['status'] ?? value['value'];
@@ -369,7 +387,7 @@ class PropertyModel {
     };
     if (knownApprovalStates.contains(generic)) return generic;
 
-    final id = _toInt(json['approval_status_id'] ?? json['status_id']);
+    final id = _toInt(json['approval_status_id']);
     switch (id) {
       case 1: return 'pending';
       case 2: return 'approved';

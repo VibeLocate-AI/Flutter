@@ -227,6 +227,7 @@ class _RegisterPageState extends State<RegisterPage> {
   }
 
   Future<void> _register() async {
+    if (_isLoading) return;
     FocusScope.of(context).unfocus();
 
     final localization =
@@ -427,15 +428,7 @@ class _RegisterPageState extends State<RegisterPage> {
     });
 
     try {
-      debugPrint(
-        'GOOGLE REGISTER: Starting Google Sign-In...',
-      );
-
       await AuthDependencies.loginWithGoogle();
-
-      debugPrint(
-        'GOOGLE REGISTER: Laravel authentication successful.',
-      );
 
       if (!mounted) {
         return;
@@ -447,10 +440,6 @@ class _RegisterPageState extends State<RegisterPage> {
             (route) => false,
       );
     } on ApiException catch (e) {
-      debugPrint(
-        'GOOGLE REGISTER API ERROR: ${e.message}',
-      );
-
       if (!mounted) {
         return;
       }
@@ -458,18 +447,13 @@ class _RegisterPageState extends State<RegisterPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Google API Error: ${e.message}',
+            e.message,
           ),
           duration:
           const Duration(seconds: 8),
         ),
       );
-    } catch (e, stackTrace) {
-      debugPrint(
-        'GOOGLE REGISTER ERROR: $e',
-      );
-
-
+    } catch (_) {
       if (!mounted) {
         return;
       }

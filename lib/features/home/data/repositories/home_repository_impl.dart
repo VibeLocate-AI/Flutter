@@ -17,9 +17,11 @@ class HomeRepositoryImpl
   }
 
   @override
-  Future<HomeModel> getHome() async {
+  Future<HomeModel> getHome({void Function(HomeModel)? onPartial}) async {
     final response =
-    await remoteDataSource.getHome();
+    await remoteDataSource.getHome(onPartial: onPartial == null
+        ? null
+        : (data) => onPartial(HomeModel.fromJson(data)));
 
     final data = response['data'];
 

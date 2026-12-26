@@ -7,7 +7,7 @@ import 'domain/usecases/properties_usecases.dart';
 class PropertiesDependencies {
   PropertiesDependencies._();
 
-  static final PropertiesRemoteDataSource
+  static final PropertiesRemoteDataSourceImpl
   remoteDataSource =
   const PropertiesRemoteDataSourceImpl();
 
@@ -36,6 +36,11 @@ class PropertiesDependencies {
   static Future<List<PropertyModel>>
   loadProperties() {
     return getProperties();
+  }
+
+  static Future<({List<PropertyModel> items, bool hasMore})> loadCatalogPage(int page, {int? categoryId, int? typeId}) async {
+    final result = await remoteDataSource.getCatalogPage(page, categoryId: categoryId, typeId: typeId);
+    return (items: result.items.map(PropertyModel.fromJson).toList(), hasMore: result.hasMore);
   }
 
   static Future<List<PropertyModel>> loadMyProperties() {

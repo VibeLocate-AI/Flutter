@@ -8,12 +8,10 @@ class AppBottomNavigation extends StatefulWidget {
     super.key,
     required this.currentIndex,
     required this.onItemSelected,
-    this.isAgent = false,
   });
 
   final int currentIndex;
   final ValueChanged<int> onItemSelected;
-  final bool isAgent;
 
   @override
   State<AppBottomNavigation> createState() => _AppBottomNavigationState();
@@ -102,14 +100,12 @@ class _AppBottomNavigationState extends State<AppBottomNavigation> {
                         curve: Curves.elasticOut,
                         builder: (context, bounce, child) {
                           final scale = selected
-                              ? (1.0 + (((-bounce - 2) / 5).clamp(0.0, 1.0) * .08))
+                              ? (1.0 +
+                                    (((-bounce - 2) / 5).clamp(0.0, 1.0) * .08))
                               : 1.0;
                           return Transform.translate(
                             offset: Offset(0, bounce),
-                            child: Transform.scale(
-                              scale: scale,
-                              child: child,
-                            ),
+                            child: Transform.scale(scale: scale, child: child),
                           );
                         },
                         child: Column(
@@ -139,9 +135,7 @@ class _AppBottomNavigationState extends State<AppBottomNavigation> {
                               ),
                               child: Center(
                                 child: Icon(
-                                  selected
-                                      ? _selectedIcon(index)
-                                      : item.icon,
+                                  selected ? _selectedIcon(index) : item.icon,
                                   size: selected ? 22 : 20,
                                   color: selected
                                       ? theme.colorScheme.onPrimary
@@ -195,8 +189,6 @@ class _AppBottomNavigationState extends State<AppBottomNavigation> {
         return Icons.favorite_rounded;
       case 4:
         return Icons.person_rounded;
-      case 5:
-        return Icons.real_estate_agent_rounded;
       default:
         return Icons.home_rounded;
     }

@@ -104,6 +104,7 @@ class AiSearchUnderstandingModel {
     this.neighborhood,
     this.minPrice,
     this.maxPrice,
+    this.clarificationMessage,
     this.features = const [],
   });
 
@@ -113,6 +114,7 @@ class AiSearchUnderstandingModel {
   final String? neighborhood;
   final double? minPrice;
   final double? maxPrice;
+  final String? clarificationMessage;
   final List<String> features;
 
   factory AiSearchUnderstandingModel.fromJson(
@@ -123,20 +125,21 @@ class AiSearchUnderstandingModel {
         json['property_type'],
       ),
       bedrooms: _nullableInt(
-        json['bedrooms'],
+        json['bedrooms'] ?? json['min_bedrooms'],
       ),
       bathrooms: _nullableInt(
         json['bathrooms'],
       ),
       neighborhood: _nullableString(
-        json['neighborhood'],
+        json['neighborhood'] ?? json['neighborhood_name'] ?? json['location_hint'],
       ),
       minPrice: _nullableDouble(
-        json['min_price'],
+        json['min_price'] ?? json['min_budget'],
       ),
       maxPrice: _nullableDouble(
-        json['max_price'],
+        json['max_price'] ?? json['max_budget'],
       ),
+      clarificationMessage: _nullableString(json['clarification_message']),
       features: json['features'] is List
           ? (json['features'] as List)
           .map((value) => value.toString())

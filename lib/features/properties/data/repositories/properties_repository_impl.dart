@@ -14,6 +14,10 @@ class PropertiesRepositoryImpl implements PropertiesRepository {
   Future<List<PropertyModel>> getProperties() async {
     final response = await remoteDataSource.getProperties();
 
+    return parseCatalog(response);
+  }
+
+  static List<PropertyModel> parseCatalog(Map<String, dynamic> response) {
     return _extractPropertyMaps(response)
         .map(PropertyModel.fromJson)
         .toList(growable: false);
@@ -26,7 +30,7 @@ class PropertiesRepositoryImpl implements PropertiesRepository {
     return maps.map(PropertyModel.fromJson).toList(growable: false);
   }
 
-  List<Map<String, dynamic>> _extractPropertyMaps(dynamic value) {
+  static List<Map<String, dynamic>> _extractPropertyMaps(dynamic value) {
     final result = <Map<String, dynamic>>[];
     final seen = <int>{};
 

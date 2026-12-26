@@ -1,5 +1,6 @@
 import 'package:get/get.dart';
 
+import '../../../agent/agent_controller.dart';
 import '../../../../core/controllers/favorites_controller.dart';
 import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/errors/exceptions.dart';
@@ -237,6 +238,9 @@ class AuthRemoteDataSourceImpl
       );
     }
 
+    if (Get.isRegistered<AgentController>()) {
+      await Get.delete<AgentController>(force: true);
+    }
     await TokenStorage.saveTokens(
       accessToken: result.tokens.accessToken,
       refreshToken: result.tokens.refreshToken,
@@ -309,6 +313,9 @@ class AuthRemoteDataSourceImpl
       );
     }
 
+    if (Get.isRegistered<AgentController>()) {
+      await Get.delete<AgentController>(force: true);
+    }
     await TokenStorage.saveTokens(
       accessToken: result.tokens.accessToken,
       refreshToken: result.tokens.refreshToken,
@@ -388,9 +395,10 @@ class AuthRemoteDataSourceImpl
     final resetToken = (data['reset_token'] ??
             data['token'] ?? response['reset_token'] ?? response['token'])
         ?.toString().trim();
-    // Some deployments use the verified OTP itself as the reset token.
-    // Only use that value after verify-reset-otp has succeeded.
-    return resetToken == null || resetToken.isEmpty ? otp.trim() : resetToken;
+    if (resetToken == null || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(resetToken)) {
+      throw const ServerException('The server did not return a valid password reset token.');
+    }
+    return resetToken;
   }
 
   @override
@@ -405,6 +413,7 @@ class AuthRemoteDataSourceImpl
         'email': email.trim().toLowerCase(),
         'token': token,
         'new_password': newPassword,
+        'new_password_confirmation': newPassword,
       },
     );
     _ensureAuthActionSucceeded(

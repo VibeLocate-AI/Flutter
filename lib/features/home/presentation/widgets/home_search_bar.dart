@@ -10,7 +10,6 @@ class HomeSearchBar extends StatelessWidget {
     this.onChanged,
     this.onSubmitted,
     this.onSearch,
-    this.isLoading = false,
     this.isSearching = false,
     this.onCancel,
   });
@@ -19,7 +18,6 @@ class HomeSearchBar extends StatelessWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final VoidCallback? onSearch;
-  final bool isLoading;
   final bool isSearching;
   final VoidCallback? onCancel;
 

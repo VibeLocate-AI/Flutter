@@ -1,13 +1,9 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
+import 'package:image_picker/image_picker.dart';
 
 import 'package:http/http.dart' as http;
 
 import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/network/api_client.dart';
-import '../../../../core/errors/exceptions.dart';
-import '../../../../core/storage/token_storage.dart';
 
 abstract class ProfileRemoteDataSource {
   Future<Map<String, dynamic>> getProfile();
@@ -21,7 +17,7 @@ abstract class ProfileRemoteDataSource {
       );
 
   Future<Map<String, dynamic>> uploadAvatar(
-      String filePath,
+      XFile image,
       );
 
   Future<Map<String, dynamic>> updateLocation({
@@ -81,121 +77,11 @@ class ProfileRemoteDataSourceImpl
 
   @override
   Future<Map<String, dynamic>> uploadAvatar(
-      String filePath,
+      XFile image,
       ) async {
-    try {
-      final token =
-      await TokenStorage.getAccessToken();
-
-      final request = http.MultipartRequest(
-        'POST',
-        Uri.parse(
-          '${ApiEndpoints.baseUrl}${ApiEndpoints.profile}/avatar',
-        ),
-      );
-
-      request.headers['Accept'] =
-      'application/json';
-
-      if (token != null &&
-          token.isNotEmpty) {
-        request.headers['Authorization'] =
-        'Bearer $token';
-      }
-
-      request.files.add(
-        await http.MultipartFile.fromPath(
-          'avatar',
-          filePath,
-        ),
-      );
-
-      final streamedResponse =
-      await request.send().timeout(const Duration(seconds: 45));
-
-      final response =
-      await http.Response.fromStream(
-        streamedResponse,
-      );
-
-      return _decodeResponse(response);
-    } on ApiException {
-      rethrow;
-    } on TimeoutException {
-      throw const ServerException(
-        'The profile server did not respond in time. Please try again.',
-      );
-    } on SocketException {
-      throw const NetworkException('No internet connection. Please check your network.');
-    } on http.ClientException catch (error) {
-      throw NetworkException(
-        error.message,
-      );
-    } catch (error) {
-      throw ServerException(error.toString());
-    }
-  }
-
-  Map<String, dynamic> _decodeResponse(
-      http.Response response,
-      ) {
-    Map<String, dynamic> data =
-    <String, dynamic>{};
-
-    if (response.body.isNotEmpty) {
-      try {
-        final decoded =
-        jsonDecode(response.body);
-
-        if (decoded
-        is Map<String, dynamic>) {
-          data = decoded;
-        }
-      } catch (_) {
-        throw const ServerException(
-          'Invalid response from server.',
-        );
-      }
-    }
-
-    if (response.statusCode >= 200 &&
-        response.statusCode < 300) {
-      return data;
-    }
-
-    final message =
-        data['message']?.toString() ??
-            data['error']?.toString() ??
-            'Something went wrong.';
-
-    if (response.statusCode ==
-        401) {
-      throw UnauthorizedException(
-        message,
-      );
-    }
-
-    if (response.statusCode ==
-        422) {
-      throw ValidationException(
-        message,
-        errors: data['errors'],
-      );
-    }
-
-    if (response.statusCode >= 400 &&
-        response.statusCode < 500) {
-      throw ApiException(
-        message,
-        statusCode:
-        response.statusCode,
-      );
-    }
-
-    throw ServerException(
-      message,
-      statusCode:
-      response.statusCode,
-    );
+    final bytes = await image.readAsBytes();
+    return ApiClient.multipart(ApiEndpoints.profileAvatar, (request) async {
+      request.files.add(http.MultipartFile.fromBytes('avatar', bytes, filename: image.name));
+    });
   }
 }

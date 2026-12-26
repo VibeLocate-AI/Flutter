@@ -1,3 +1,5 @@
+import 'package:image_picker/image_picker.dart';
+
 import '../../../../core/storage/token_storage.dart';
 import '../../../../core/errors/exceptions.dart';
 import '../../domain/repositories/profile_repository.dart';
@@ -26,8 +28,10 @@ class ProfileRepositoryImpl implements ProfileRepository {
     required String country,
     required String bio,
   }) async {
+    final nameParts = fullName.trim().split(RegExp(r'\s+'));
     final response = await remoteDataSource.updateProfile({
-      'full_name': fullName,
+      'first_name': nameParts.first,
+      'last_name': nameParts.skip(1).join(' '),
       'email': email,
       'phone': phone,
       'city': city,
@@ -37,9 +41,10 @@ class ProfileRepositoryImpl implements ProfileRepository {
     if (response['success'] == false) {
       throw ApiException((response['message'] ?? 'Profile update failed.').toString());
     }
-    // Never report local-only changes as saved. Reload the authoritative data.
-    final refreshed = await remoteDataSource.getProfile();
-    return _mergeLocal(ProfileModel.fromJson(refreshed));
+    final profile = response['profile'] is Map
+        ? ProfileModel.fromJson(response)
+        : ProfileModel.fromJson(await remoteDataSource.getProfile());
+    return _mergeLocal(profile, keepEmptyFields: true);
   }
 
   @override
@@ -71,31 +76,20 @@ class ProfileRepositoryImpl implements ProfileRepository {
   }
 
   @override
-  Future<ProfileModel> uploadAvatar(String filePath) async {
-    // The upload success body may include only a message. Always fetch the
-    // saved profile to obtain the server's latest avatar URL.
-    final uploadResponse = await remoteDataSource.uploadAvatar(filePath);
-    if (uploadResponse['success'] == false) {
-      throw ApiException((uploadResponse['message'] ?? 'Avatar upload failed.').toString());
+  Future<ProfileModel> uploadAvatar(XFile image) async {
+    final response = await remoteDataSource.uploadAvatar(image);
+    final newUrl = response['avatar_url']?.toString().trim();
+    final profile = response['profile'] is Map
+        ? ProfileModel.fromJson(response)
+        : ProfileModel.fromJson(await remoteDataSource.getProfile());
+    final avatar = newUrl?.isNotEmpty == true ? newUrl : profile.avatarUrl;
+    if (avatar?.isNotEmpty != true) {
+      throw const ServerException('The server did not return the updated profile photo.');
     }
-    final uploaded = ProfileModel.fromJson(uploadResponse);
-    ProfileModel refreshed;
-    try {
-      refreshed = ProfileModel.fromJson(await remoteDataSource.getProfile());
-    } catch (_) {
-      if (uploaded.avatarUrl == null || uploaded.avatarUrl!.isEmpty) rethrow;
-      refreshed = uploaded;
-    }
-    if (refreshed.avatarUrl == null || refreshed.avatarUrl!.isEmpty) {
-      if (uploaded.avatarUrl == null || uploaded.avatarUrl!.isEmpty) {
-        throw const ServerException('The server did not return the updated profile photo.');
-      }
-      refreshed = refreshed.copyWith(avatarUrl: uploaded.avatarUrl);
-    }
-    return _mergeLocal(refreshed);
+    return _mergeLocal(profile.copyWith(avatarUrl: avatar));
   }
 
-  Future<ProfileModel> _mergeLocal(ProfileModel profile) async {
+  Future<ProfileModel> _mergeLocal(ProfileModel profile, {bool keepEmptyFields = false}) async {
     final localId = await TokenStorage.getUserId();
     final localEmail = await TokenStorage.getEmail();
     final localName = await TokenStorage.getLocalProfileName();
@@ -108,9 +102,9 @@ class ProfileRepositoryImpl implements ProfileRepository {
       id: profile.id != 0 ? profile.id : localId,
       fullName: profile.fullName.isNotEmpty ? profile.fullName : localName,
       email: profile.email.isNotEmpty ? profile.email : localEmail,
-      phone: profile.phone.isNotEmpty ? profile.phone : localPhone,
-      city: profile.city.isNotEmpty ? profile.city : localCity,
-      country: profile.country.isNotEmpty ? profile.country : localCountry,
+      phone: keepEmptyFields || profile.phone.isNotEmpty ? profile.phone : localPhone,
+      city: keepEmptyFields || profile.city.isNotEmpty ? profile.city : localCity,
+      country: keepEmptyFields || profile.country.isNotEmpty ? profile.country : localCountry,
       role: profile.role.isNotEmpty ? profile.role : localRole,
     );
 

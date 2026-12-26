@@ -1,3 +1,4 @@
+import '../../../../core/errors/exceptions.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -6,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../../../core/localization/localization.dart';
+import '../../../../core/localization/locale_manager.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
@@ -14,9 +16,9 @@ import 'package:latlong2/latlong.dart';
 import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/state/currency_manager.dart';
 import '../../../../core/storage/token_storage.dart';
-import '../../../../core/network/api_client.dart';
-import '../../../../core/storage/my_properties_storage.dart';
 import 'location_picker_page.dart';
+
+import '../../data/datasources/property_upload.dart';
 
 class AddPropertyPage extends StatefulWidget {
   const AddPropertyPage({
@@ -70,12 +72,6 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
   final TextEditingController _longitudeController =
   TextEditingController();
 
-  final TextEditingController _phoneController =
-  TextEditingController();
-
-  final TextEditingController _whatsappController =
-  TextEditingController();
-
   final ImagePicker _imagePicker =
   ImagePicker();
 
@@ -92,16 +88,9 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
   // files inside cache, and Android can remove those files before upload.
   final Map<String, Uint8List> _detailImageBytes = <String, Uint8List>{};
   Uint8List? _coverImageBytes;
-  Uint8List? _identityImageBytes;
 
   final Set<String> _selectedFeatures =
   <String>{};
-
-  final Set<String> _selectedContactMethods =
-  <String>{
-    'phone',
-    'whatsapp',
-  };
 
   List<_NeighborhoodOption> _neighborhoods =
   <_NeighborhoodOption>[];
@@ -120,7 +109,6 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
   String? _neighborhoodLoadError;
 
   String? _coverImagePath;
-  String? _identityImagePath;
 
   double? _aedPrice;
   double? _exchangeRate;
@@ -192,11 +180,6 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
         longitude <= 180;
   }
 
-  bool get _hasContact {
-    return _phoneController.text.trim().isNotEmpty ||
-        _whatsappController.text.trim().isNotEmpty;
-  }
-
   @override
   void initState() {
     super.initState();
@@ -220,8 +203,6 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     _buildingController.dispose();
     _latitudeController.dispose();
     _longitudeController.dispose();
-    _phoneController.dispose();
-    _whatsappController.dispose();
 
     super.dispose();
   }
@@ -526,12 +507,12 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
 
       case 2:
         title = _tr('add_property_photos');
-        subtitle = _tr('add_one_cover_photo_and_five_additional_photos');
+        subtitle = (LocaleManager.instance.isArabic ? 'صورة غلاف مطلوبة، والصور الإضافية اختيارية.' : 'A cover photo is required. Extra photos are optional.');
         break;
 
       default:
-        title = _tr('add_publish_contact');
-        subtitle = _tr('add_add_contact_information_and_review_the_listing');
+        title = _tr('add_property_review');
+        subtitle = LocaleManager.instance.isArabic ? 'راجع البيانات قبل الإرسال.' : 'Review your listing before submitting.';
     }
 
     return Column(
@@ -2333,62 +2314,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     return _buildSection(
       title: _tr('add_property_photos'),
       icon: Icons.photo_library_outlined,
-      child: Column(
-        children: [
-          _buildPhotosSection(theme),
-          const SizedBox(height: 22),
-          _buildIdentityUpload(theme),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildIdentityUpload(ThemeData theme) {
-    final selected = _identityImagePath != null;
-    return KeyedSubtree(
-      key: _getFieldKey('identity_image'),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: selected ? theme.colorScheme.primary : theme.colorScheme.outlineVariant,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primary.withValues(alpha: .10),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(Icons.badge_outlined, color: theme.colorScheme.primary),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(_tr('upload_identity'), style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 3),
-                  Text(
-                    selected ? _tr('identity_selected') : _tr('add_identity_required'),
-                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              onPressed: _isSubmitting ? null : _pickIdentityImage,
-              icon: Icon(selected ? Icons.edit_rounded : Icons.add_a_photo_rounded),
-              tooltip: _tr('upload_identity'),
-            ),
-          ],
-        ),
-      ),
+      child: _buildPhotosSection(theme),
     );
   }
 
@@ -2419,7 +2345,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
                   CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _tr('add_1_cover_5_photos'),
+                      (LocaleManager.instance.isArabic ? 'صورة غلاف وصور إضافية اختيارية' : 'Cover photo and optional extras'),
                       style:
                       theme.textTheme.titleSmall?.copyWith(
                         fontWeight:
@@ -2460,7 +2386,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
                 ),
                 child:
                 Text(
-                  '$totalPhotos / 6',
+                  '$totalPhotos',
                   style:
                   theme.textTheme.labelMedium?.copyWith(
                     color:
@@ -2522,7 +2448,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
             10,
           ),
           Text(
-            _tr('add_add_any_5_photos_suitable_for_the_property'),
+            (LocaleManager.instance.isArabic ? 'أضف لحد خمس صور إضافية إذا بتحب.' : 'Add up to five extra photos.'),
             style:
             theme.textTheme.bodySmall?.copyWith(
               color:
@@ -2915,23 +2841,6 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
     });
   }
 
-  Future<void> _pickIdentityImage() async {
-    final image = await _imagePicker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 90,
-      maxWidth: 1800,
-    );
-
-    if (image == null) return;
-
-    final bytes = await image.readAsBytes();
-    if (!mounted) return;
-    setState(() {
-      _identityImagePath = image.path;
-      _identityImageBytes = bytes;
-    });
-  }
-
   Future<void> _pickDetailImage(
       int index,
       ) async {
@@ -2969,302 +2878,10 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
   Widget _buildPublishStep(
       ThemeData theme,
       ) {
-    return Column(
-      children: [
-        _buildSection(
-          title:
-          _tr('add_contact_information'),
-          icon:
-          Icons.contact_phone_outlined,
-          child:
-          _buildContactSection(
-            theme,
-          ),
-        ),
-        const SizedBox(
-          height:
-          16,
-        ),
-        _buildSection(
-          title:
-          _tr('add_property_review'),
-          icon:
-          Icons.fact_check_outlined,
-          child:
-          _buildPropertySummary(
-            theme,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildContactSection(
-      ThemeData theme,
-      ) {
-    return Column(
-      children: [
-        Text(
-          _tr('add_add_a_phone_number_or_whatsapp_for_property_inquiries'),
-          style:
-          theme.textTheme.bodyMedium,
-        ),
-        const SizedBox(
-          height:
-          14,
-        ),
-        _buildTextField(
-          controller:
-          _phoneController,
-          label:
-          _tr('add_phone_number'),
-          hint:
-          '+971 50 123 4567',
-          field:
-          'phone',
-          icon:
-          Icons.phone_rounded,
-          keyboardType:
-          TextInputType.phone,
-        ),
-        const SizedBox(
-          height:
-          12,
-        ),
-        _buildTextField(
-          controller:
-          _whatsappController,
-          label:
-          _tr('add_whatsapp_number'),
-          hint:
-          '+971 50 123 4567',
-          field:
-          'whatsapp',
-          icon:
-          Icons.phone_in_talk_rounded,
-          keyboardType:
-          TextInputType.phone,
-        ),
-        const SizedBox(
-          height:
-          18,
-        ),
-        Align(
-          alignment:
-          AlignmentDirectional
-              .centerStart,
-          child:
-          Text(
-            _tr('add_contact_methods'),
-            style:
-            theme.textTheme.titleSmall?.copyWith(
-              fontWeight:
-              FontWeight.w800,
-            ),
-          ),
-        ),
-        const SizedBox(
-          height:
-          10,
-        ),
-        _buildContactMethod(
-          theme,
-          method:
-          'phone',
-          title:
-          _tr('add_phone_call'),
-          icon:
-          Icons.phone_rounded,
-        ),
-        const SizedBox(
-          height:
-          10,
-        ),
-        _buildContactMethod(
-          theme,
-          method:
-          'whatsapp',
-          title:
-          'WhatsApp',
-          icon:
-          Icons.phone_in_talk_rounded,
-        ),
-        const SizedBox(
-          height:
-          10,
-        ),
-        Container(
-          padding:
-          const EdgeInsets.all(
-            14,
-          ),
-          decoration:
-          BoxDecoration(
-            color:
-            theme.colorScheme.surfaceContainerHighest
-                .withValues(
-              alpha:
-              0.4,
-            ),
-            borderRadius:
-            BorderRadius.circular(
-              16,
-            ),
-            border:
-            Border.all(
-              color:
-              theme.colorScheme.outlineVariant,
-            ),
-          ),
-          child:
-          Row(
-            children: [
-              Icon(
-                Icons
-                    .chat_bubble_outline_rounded,
-                color:
-                theme.colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(
-                width:
-                10,
-              ),
-              Expanded(
-                child:
-                Column(
-                  crossAxisAlignment:
-                  CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _tr('add_in_app_chat'),
-                      style:
-                      theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight:
-                        FontWeight.w800,
-                      ),
-                    ),
-                    Text(
-                      _tr('add_coming_soon'),
-                      style:
-                      theme.textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildContactMethod(
-      ThemeData theme, {
-        required String method,
-        required String title,
-        required IconData icon,
-      }) {
-    final selected =
-    _selectedContactMethods
-        .contains(
-      method,
-    );
-
-    return InkWell(
-      onTap:
-          () {
-        setState(() {
-          if (selected) {
-            _selectedContactMethods
-                .remove(
-              method,
-            );
-          } else {
-            _selectedContactMethods
-                .add(
-              method,
-            );
-          }
-        });
-      },
-      borderRadius:
-      BorderRadius.circular(
-        16,
-      ),
-      child:
-      AnimatedContainer(
-        duration:
-        const Duration(
-          milliseconds:
-          180,
-        ),
-        padding:
-        const EdgeInsets.all(
-          14,
-        ),
-        decoration:
-        BoxDecoration(
-          color:
-          selected
-              ? theme.colorScheme.primary
-              .withValues(
-            alpha:
-            0.07,
-          )
-              : theme.colorScheme.surface,
-          borderRadius:
-          BorderRadius.circular(
-            16,
-          ),
-          border:
-          Border.all(
-            color:
-            selected
-                ? theme.colorScheme.primary
-                : theme.colorScheme.outlineVariant,
-            width:
-            selected
-                ? 1.8
-                : 1,
-          ),
-        ),
-        child:
-        Row(
-          children: [
-            Icon(
-              icon,
-              color:
-              selected
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(
-              width:
-              10,
-            ),
-            Expanded(
-              child:
-              Text(
-                title,
-                style:
-                theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight:
-                  FontWeight.w700,
-                ),
-              ),
-            ),
-            Icon(
-              selected
-                  ? Icons.check_circle_rounded
-                  : Icons.radio_button_unchecked_rounded,
-              color:
-              selected
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.outline,
-            ),
-          ],
-        ),
-      ),
+    return _buildSection(
+      title: _tr('add_property_review'),
+      icon: Icons.fact_check_outlined,
+      child: _buildPropertySummary(theme),
     );
   }
 
@@ -3348,23 +2965,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
           _tr('add_photos'),
           '${(_coverImagePath != null ? 1 : 0) + _detailImages.length}',
         ),
-        _summaryRow(
-          theme,
-          _tr('add_contact'),
-          _hasContact
-              ? _selectedContactMethods
-              .map(
-                (method) =>
-            method ==
-                'phone'
-                ? 'Phone'
-                : 'WhatsApp',
-          )
-              .join(
-            ' + ',
-          )
-              : '-',
-        ),
+
       ],
     );
   }
@@ -4038,81 +3639,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
       return false;
     }
 
-    if (_detailImages.length <
-        5) {
-      _showError(
-        _tr('add_add_5_additional_photos'),
-      );
-
-      _scrollToField('gallery_images');
-
-      return false;
-    }
-
     return true;
-  }
-
-  bool _validatePublishStep() {
-    if (!_hasContact) {
-      _showError(
-        _tr('add_add_a_phone_number_or_whatsapp'),
-      );
-
-      _scrollToField(
-        'phone',
-      );
-
-      return false;
-    }
-
-    if (_phoneController.text
-        .trim()
-        .isNotEmpty &&
-        _digitsOnly(
-          _phoneController.text,
-        ).length <
-            7) {
-      _showError(
-        _tr('add_phone_number_is_invalid'),
-      );
-
-      _scrollToField(
-        'phone',
-      );
-
-      return false;
-    }
-
-    if (_whatsappController.text
-        .trim()
-        .isNotEmpty &&
-        _digitsOnly(
-          _whatsappController.text,
-        ).length <
-            7) {
-      _showError(
-        _tr('add_whatsapp_number_is_invalid'),
-      );
-
-      _scrollToField(
-        'whatsapp',
-      );
-
-      return false;
-    }
-
-    return true;
-  }
-
-  String _digitsOnly(
-      String value,
-      ) {
-    return value.replaceAll(
-      RegExp(
-        r'[^0-9]',
-      ),
-      '',
-    );
   }
 
   void _nextStep() {
@@ -4135,8 +3662,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
         break;
 
       default:
-        valid =
-            _validatePublishStep();
+        valid = true;
     }
 
     if (!valid) {
@@ -4260,7 +3786,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
 
   Future<void> _submit()
   async {
-    if (!_validatePublishStep()) {
+    if (_isSubmitting || !_validateMediaStep()) {
       return;
     }
 
@@ -4308,10 +3834,7 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
         longitude == null ||
         _selectedNeighborhoodId ==
             null ||
-        _coverImagePath ==
-            null ||
-        _detailImages.length <
-            5) {
+        _coverImageBytes == null) {
       _showError(
         _tr('add_please_check_the_property_data'),
       );
@@ -4319,13 +3842,15 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
       return;
     }
 
+    setState(() => _isSubmitting = true);
     if (_selectedCurrency !=
         'AED' &&
         _aedPrice == null) {
       await _updateAedPrice();
 
-      if (!mounted ||
-          _aedPrice == null) {
+      if (!mounted) return;
+      if (_aedPrice == null) {
+        setState(() => _isSubmitting = false);
         _showError(
           _tr('add_unable_to_convert_price_to_aed'),
         );
@@ -4334,296 +3859,118 @@ class _AddPropertyPageState extends State<AddPropertyPage> {
       }
     }
 
-    setState(() {
-      _isSubmitting =
-      true;
-    });
-
     try {
-      // Resolve the session immediately before the multipart request.
-      // Access tokens are short-lived; the refresh token is the persistent
-      // session and must be used before showing a false "please login" error.
-      var token = await TokenStorage.getAccessToken();
+      final featureIds = _features
+          .where((feature) => _selectedFeatures.contains(feature.key))
+          .map((feature) => feature.id)
+          .whereType<int>()
+          .toSet()
+          .toList();
 
-      if (token == null || token.trim().isEmpty) {
-        final refreshToken =
-            await TokenStorage.getRefreshToken();
-
-        if (refreshToken != null &&
-            refreshToken.trim().isNotEmpty) {
-          await ApiClient.refreshSession();
-          token = await TokenStorage.getAccessToken();
-        }
-      }
-
-      if (token == null || token.trim().isEmpty) {
-        // One final authenticated profile request lets ApiClient perform its
-        // own 401 -> refresh flow when an access token exists but is stale.
-        try {
-          await ApiClient.get(
-            ApiEndpoints.profile,
-            authenticated: true,
-          );
-        } catch (_) {
-          // The explicit session check below decides the final message.
-        }
-
-        token = await TokenStorage.getAccessToken();
-      }
-
-      if (token == null || token.trim().isEmpty) {
-        final hasRefresh =
-            (await TokenStorage.getRefreshToken())?.trim().isNotEmpty == true;
-
-        throw Exception(
-          hasRefresh
-              ? 'Your session could not be restored. Please try again.'
-              : _tr('add_please_login_first'),
-        );
-      }
-
-      Future<http.MultipartRequest> buildRequest(String authToken) async {
-        final request = http.MultipartRequest(
-          'POST',
-          Uri.parse(
-            '${ApiEndpoints.baseUrl}${ApiEndpoints.properties}',
-          ),
-        );
-
-        request.headers['Accept'] = 'application/json';
-        request.headers['Authorization'] = 'Bearer $authToken';
-
-        request.fields['title'] = _titleController.text.trim();
-        request.fields['type_id'] = _typeId.toString();
-        request.fields['listing_type'] = _listingType;
-        request.fields['price'] = (_aedPrice ?? price).toString();
-        request.fields['description'] = _descriptionController.text.trim();
-        request.fields['neighborhood_id'] = _selectedNeighborhoodId.toString();
-        request.fields['address_line_1'] = _addressController.text.trim();
-
-        if (_additionalAddressController.text.trim().isNotEmpty) {
-          request.fields['address_line_2'] = _additionalAddressController.text.trim();
-        }
-        if (_buildingController.text.trim().isNotEmpty) {
-          request.fields['building_name'] = _buildingController.text.trim();
-        }
-
-        request.fields['latitude'] = latitude.toString();
-        request.fields['longitude'] = longitude.toString();
-        request.fields['area_sqft'] = area.toString();
-        request.fields['bedrooms'] = bedrooms.toString();
-        request.fields['bathrooms'] = bathrooms.toString();
-        request.fields['property_condition'] = _propertyCondition;
-
-        if (_phoneController.text.trim().isNotEmpty) {
-          request.fields['phone'] = _phoneController.text.trim();
-        }
-        if (_whatsappController.text.trim().isNotEmpty) {
-          request.fields['whatsapp'] = _whatsappController.text.trim();
-        }
-
-        final selectedFeatureIds = _features
-            .where((feature) => _selectedFeatures.contains(feature.key))
-            .map((feature) => feature.id)
-            .whereType<int>()
-            .toList();
-
-        for (var index = 0; index < selectedFeatureIds.length; index++) {
-          request.fields['features[$index]'] = selectedFeatureIds[index].toString();
-        }
-
-        final coverBytes = _coverImageBytes;
-        if (coverBytes == null || coverBytes.isEmpty) {
-          throw StateError('Cover image is no longer available. Please select it again.');
-        }
-        request.files.add(http.MultipartFile.fromBytes(
-          'cover_image', coverBytes,
-          filename: 'cover_image.jpg',
-        ));
-        for (var i = 1; i <= 5; i++) {
-          final key = 'photo_$i';
-          final bytes = _detailImageBytes[key];
-          if (bytes == null || bytes.isEmpty) continue;
-          request.files.add(http.MultipartFile.fromBytes(
-            'gallery_images[]', bytes,
-            filename: 'property_photo_$i.jpg',
-          ));
-        }
-
-        return request;
-      }
-
-      var request = await buildRequest(token);
-      var streamed = await request.send().timeout(const Duration(seconds: 45));
-      var response = await http.Response.fromStream(streamed);
-
-      // Multipart requests are single-use. If the access token expired,
-      // refresh it and rebuild the request before retrying once.
-      if (response.statusCode == 401) {
-        final refreshed = await ApiClient.refreshSession();
-        final freshToken = await TokenStorage.getAccessToken();
-        if (refreshed && freshToken != null && freshToken.isNotEmpty) {
-          request = await buildRequest(freshToken);
-          streamed = await request.send().timeout(const Duration(seconds: 45));
-          response = await http.Response.fromStream(streamed);
-        }
-      }
-
-      final data =
-      _decodeResponse(
-        response.body,
+      final data = await uploadProperty(
+        cover: _coverImageBytes!,
+        photos: [
+          for (var index = 1; index <= 5; index++)
+            if (_detailImageBytes['photo_$index'] case final bytes?) bytes,
+        ],
+        fields: {
+          'title': _titleController.text.trim(),
+          'type_id': _typeId.toString(),
+          'listing_type': _listingType,
+          'price': (_aedPrice ?? price).toString(),
+          'description': _descriptionController.text.trim(),
+          'neighborhood_id': _selectedNeighborhoodId.toString(),
+          'address_line_1': _addressController.text.trim(),
+          if (_additionalAddressController.text.trim().isNotEmpty)
+            'address_line_2': _additionalAddressController.text.trim(),
+          if (_buildingController.text.trim().isNotEmpty)
+            'building_name': _buildingController.text.trim(),
+          'latitude': latitude.toString(),
+          'longitude': longitude.toString(),
+          'area_sqft': area.toString(),
+          'bedrooms': bedrooms.toString(),
+          'bathrooms': bathrooms.toString(),
+          'property_condition': _propertyCondition,
+          for (var index = 0; index < featureIds.length; index++)
+            'features[$index]': featureIds[index].toString(),
+        },
       );
 
-      if (response.statusCode >=
-          200 &&
-          response.statusCode <
-              300 && data['success'] != false) {
-        if (!mounted) {
-          return;
-        }
-
-        setState(() {
-          _isSubmitting = false;
-        });
-
-        // Save the created property immediately for My Properties. The
-        // Laravel collection can be eventually consistent, especially while
-        // a new property is pending approval, so the screen must not depend
-        // on /api/my-properties becoming updated in the same millisecond.
-        final returnedProperty = _findPropertyMap(data);
-        final rawData = data['data'];
-        final dataMap = rawData is Map<String, dynamic> ? rawData : null;
-        final propertyValue = data['property_id'] ??
-            data['propertyId'] ??
-            dataMap?['property_id'] ??
-            dataMap?['id'] ??
-            (dataMap?['property'] is Map<String, dynamic>
-                ? (dataMap?['property'] as Map<String, dynamic>)['id']
-                : null) ??
-            returnedProperty?['id'] ??
-            returnedProperty?['property_id'];
-
-        final propertyId = int.tryParse(propertyValue?.toString() ?? '');
-
-        // A successful API response is required before a property is shown.
-        // No invented negative ID or invented 'pending' approval status.
-        if (propertyId != null && propertyId > 0) {
-          final serverStatus = returnedProperty?['approval_status'] ??
-              dataMap?['approval_status'] ?? data['approval_status'];
-          final serverPayload = <String, dynamic>{
-            'id': propertyId,
-            'type_id': _typeId,
-            'title': _titleController.text.trim(),
-            'description': _descriptionController.text.trim(),
-            'price': (_aedPrice ?? price).toString(),
-            'currency': 'AED',
-            'listing_type': _listingType,
-            'area_sqft': area,
-            'bedrooms': bedrooms,
-            'bathrooms': bathrooms,
-            'property_condition': _propertyCondition,
-            'address_line_1': _addressController.text.trim(),
-            'latitude': latitude,
-            'longitude': longitude,
-            ...?returnedProperty,
-            if (serverStatus != null) 'approval_status': serverStatus,
-            'id': propertyId,
-          };
-          await MyPropertiesStorage.cacheProperty(serverPayload);
-          await MyPropertiesStorage.remember(propertyId);
-          if (!mounted) return;
-          Navigator.of(context).pop(serverPayload);
-        } else {
-          // The server acknowledged submission but did not return an ID.
-          // Let My Properties fetch the authoritative listing; do not create
-          // a fictitious property that the administrator cannot review.
-          if (!mounted) return;
-          Navigator.of(context).pop(true);
-        }
-        return;
-      }
-
-      if (response.statusCode ==
-          422) {
-        _applyServerErrors(
-          data['errors'],
-        );
-
-        if (mounted) {
-          setState(() {
-            _isSubmitting =
-            false;
-          });
-        }
-
-        _showError(
-          _tr('add_please_check_the_highlighted_fields'),
-        );
-
-        return;
-      }
-
-      if (response.statusCode ==
-          401) {
-        throw Exception(
-          _tr('add_your_login_session_has_expired'),
-        );
-      }
-
-      throw Exception(
-        data['message']
-            ?.toString() ??
-            data['error']
-                ?.toString() ??
-            (_tr('add_failed_to_add_property')),
-      );
-    } catch (error) {
       if (!mounted) {
         return;
       }
 
       setState(() {
+        _isSubmitting = false;
+      });
+
+      // Save the created property immediately for My Properties. The
+      // Laravel collection can be eventually consistent, especially while
+      // a new property is pending approval, so the screen must not depend
+      // on /api/my-properties becoming updated in the same millisecond.
+      final returnedProperty = _findPropertyMap(data);
+      final rawData = data['data'];
+      final dataMap = rawData is Map<String, dynamic> ? rawData : null;
+      final propertyValue = data['property_id'] ??
+          data['propertyId'] ??
+          dataMap?['property_id'] ??
+          dataMap?['id'] ??
+          (dataMap?['property'] is Map<String, dynamic>
+              ? (dataMap?['property'] as Map<String, dynamic>)['id']
+              : null) ??
+          returnedProperty?['id'] ??
+          returnedProperty?['property_id'];
+
+      final propertyId = int.tryParse(propertyValue?.toString() ?? '');
+
+      // A successful API response is required before a property is shown.
+      // No invented negative ID or invented 'pending' approval status.
+      if (propertyId != null && propertyId > 0) {
+        final serverStatus = data['moderation_status'] ??
+            returnedProperty?['moderation_status'] ?? dataMap?['moderation_status'] ??
+            returnedProperty?['approval_status'] ?? data['approval_status'];
+        final serverPayload = <String, dynamic>{
+          'type_id': _typeId,
+          'title': _titleController.text.trim(),
+          'description': _descriptionController.text.trim(),
+          'price': (_aedPrice ?? price).toString(),
+          'currency': 'AED',
+          'listing_type': _listingType,
+          'area_sqft': area,
+          'bedrooms': bedrooms,
+          'bathrooms': bathrooms,
+          'property_condition': _propertyCondition,
+          'address_line_1': _addressController.text.trim(),
+          'latitude': latitude,
+          'longitude': longitude,
+          ...?returnedProperty,
+          if (serverStatus != null) 'approval_status': serverStatus,
+          'id': propertyId,
+        };
+        Navigator.of(context).pop(serverPayload);
+      } else {
+        // The server acknowledged submission but did not return an ID.
+        // Let My Properties fetch the authoritative listing; do not create
+        // a fictitious property that the administrator cannot review.
+        if (!mounted) return;
+        Navigator.of(context).pop(true);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      if (error is ValidationException) _applyServerErrors(error.errors);
+      setState(() {
         _isSubmitting =
         false;
       });
 
-      _showError(
-        error
-            .toString()
-            .replaceFirst(
-          'Exception: ',
-          '',
-        ),
-      );
+      final message = error is ApiException &&
+              error.message == 'User is not assigned to an active agency'
+          ? (LocaleManager.instance.isArabic
+              ? 'السيرفر بيسمح بإضافة العقار لحساب مرتبط بوكالة مفعّلة.'
+              : 'Only accounts linked to an active agency can submit a listing.')
+          : error.toString().replaceFirst('Exception: ', '');
+      _showError(message);
     }
-  }
-
-  Map<String, dynamic> _decodeResponse(
-      String body,
-      ) {
-    if (body.isEmpty) {
-      return <String, dynamic>{};
-    }
-
-    try {
-      final decoded =
-      jsonDecode(
-        body,
-      );
-
-      if (decoded
-      is Map<String, dynamic>) {
-        return decoded;
-      }
-
-      if (decoded is Map) {
-        return Map<String, dynamic>.from(
-          decoded,
-        );
-      }
-    } catch (_) {}
-
-    return <String, dynamic>{};
   }
 
   void _applyServerErrors(

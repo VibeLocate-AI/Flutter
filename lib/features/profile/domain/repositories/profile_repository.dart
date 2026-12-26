@@ -1,3 +1,5 @@
+import 'package:image_picker/image_picker.dart';
+
 import '../../data/models/profile_model.dart';
 
 abstract class ProfileRepository {
@@ -18,7 +20,7 @@ abstract class ProfileRepository {
   });
 
   Future<ProfileModel> uploadAvatar(
-      String filePath,
+      XFile image,
       );
 
   Future<ProfileModel> updateLocation({

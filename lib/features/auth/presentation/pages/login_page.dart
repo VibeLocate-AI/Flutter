@@ -43,20 +43,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _handleUnverifiedEmail() async {
-    final localization = AppLocalization.of(context);
     final email = _emailController.text.trim().toLowerCase();
-    String? resendError;
-
-    try {
-      await AuthDependencies.resendVerification(email: email);
-    } on ApiException catch (error) {
-      resendError = error.message;
-      debugPrint('LOGIN RESEND OTP FAILED: ${error.message}');
-    } catch (error) {
-      resendError = error.toString();
-      debugPrint('LOGIN RESEND OTP FAILED: $error');
-    }
-
     if (!mounted) return;
     Navigator.pushNamed(
       context,
@@ -67,16 +54,7 @@ class _LoginPageState extends State<LoginPage> {
       ),
     );
 
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          resendError == null
-              ? localization.translate('verification_code_resent')
-              : 'Could not confirm OTP delivery: $resendError. You can retry from the verification screen.',
-        ),
-      ),
-    );
+
   }
 
   Future<void> _routeAfterLogin() async {
@@ -86,10 +64,8 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _login() async {
+    if (_isLoading) return;
     FocusScope.of(context).unfocus();
-
-
-
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -158,12 +134,7 @@ class _LoginPageState extends State<LoginPage> {
           content: Text(e.message),
         ),
       );
-    } catch (e, stackTrace) {
-      debugPrint(
-        'EMAIL LOGIN ERROR: $e',
-      );
-
-
+    } catch (_) {
       if (!mounted) {
         return;
       }
@@ -198,10 +169,6 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      debugPrint(
-        'GOOGLE LOGIN: Starting Google Sign-In...',
-      );
-
       await AuthDependencies.loginWithGoogle();
       final googleRefreshToken = await TokenStorage.getRefreshToken();
       if (googleRefreshToken != null && googleRefreshToken.isNotEmpty) {
@@ -211,20 +178,12 @@ class _LoginPageState extends State<LoginPage> {
         );
       }
 
-      debugPrint(
-        'GOOGLE LOGIN: Laravel login successful.',
-      );
-
       if (!mounted) {
         return;
       }
 
       await _routeAfterLogin();
     } on ApiException catch (e) {
-      debugPrint(
-        'GOOGLE LOGIN API ERROR: ${e.message}',
-      );
-
       if (!mounted) {
         return;
       }
@@ -232,18 +191,13 @@ class _LoginPageState extends State<LoginPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Google API Error: ${e.message}',
+            e.message,
           ),
           duration:
           const Duration(seconds: 8),
         ),
       );
-    } catch (e, stackTrace) {
-      debugPrint(
-        'GOOGLE LOGIN ERROR: $e',
-      );
-
-
+    } catch (_) {
       if (!mounted) {
         return;
       }
